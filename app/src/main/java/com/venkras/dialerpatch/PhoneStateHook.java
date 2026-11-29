@@ -1,12 +1,12 @@
 package com.venkras.dialerpatch;
 
+import java.lang.reflect.Constructor;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
-import java.util.function.Supplier;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -34,32 +34,79 @@ public class PhoneStateHook {
 
     static void install(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
-            XposedHelpers.findAndHookConstructor(PROVIDER, lpparam.classLoader,
-                Collection.class, BiPredicate.class, Supplier.class, new XC_MethodHook() {
+            Class<?> providerClass = XposedHelpers.findClass(PROVIDER, lpparam.classLoader);
+            int hooked = 0;
+
+            // Hook every constructor that takes exactly one BiPredicate: that is the permission
+            // callback. The exact class is required (not a subtype), because the replacement
+            // below is a plain lambda.
+            for (Constructor<?> constructor : providerClass.getDeclaredConstructors()) {
+                final int callbackIndex = predicateIndex(constructor.getParameterTypes());
+                if (callbackIndex < 0) continue;
+
+                XposedBridge.hookMethod(constructor, new XC_MethodHook() {
                     @Override
                     @SuppressWarnings("unchecked")
                     protected void beforeHookedMethod(MethodHookParam param) {
                         final Object self = param.thisObject;
-                        final BiPredicate<Integer, String> original = (BiPredicate<Integer, String>) param.args[1];
-                        param.args[1] = (BiPredicate<Integer, String>) (uid, perm) ->
-                            original.test(uid, perm) || (PERMISSIONS.contains(perm) && isDialer(self, uid));
+                        final BiPredicate<Integer, String> original =
+                            (BiPredicate<Integer, String>) param.args[callbackIndex];
+                        param.args[callbackIndex] = (BiPredicate<Integer, String>) (uid, perm) ->
+                            original.test(uid, perm)
+                                || (PERMISSIONS.contains(perm) && isDialer(self, uid));
                     }
                 });
-            XposedBridge.log("[PhoneStateHook] hooked " + PROVIDER);
+                hooked++;
+                XposedBridge.log("[PhoneStateHook] hooked constructor "
+                    + Arrays.toString(constructor.getParameterTypes())
+                    + " (permission callback at argument " + callbackIndex + ")");
+            }
+
+            if (hooked == 0) {
+                StringBuilder signatures = new StringBuilder();
+                for (Constructor<?> constructor : providerClass.getDeclaredConstructors()) {
+                    if (signatures.length() > 0) signatures.append("; ");
+                    signatures.append(Arrays.toString(constructor.getParameterTypes()));
+                }
+                XposedBridge.log("[PhoneStateHook] no usable constructor in " + PROVIDER
+                    + "; available: " + signatures + "; permission override not applied");
+            }
         } catch (Throwable t) {
             XposedBridge.log("[PhoneStateHook] error: " + t);
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /** Index of the single parameter whose type is exactly BiPredicate, or -1 if none or several. */
+    private static int predicateIndex(Class<?>[] types) {
+        int found = -1;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == BiPredicate.class) {
+                if (found >= 0) return -1;
+                found = i;
+            }
+        }
+        return found;
+    }
+
+    private static volatile boolean lookupErrorLogged;
+
     private static boolean isDialer(Object provider, Integer uid) {
         try {
-            Map<Integer, ? extends Collection<String>> packages =
-                (Map<Integer, ? extends Collection<String>>) XposedHelpers.getObjectField(provider, "mPackageMap");
-            Collection<String> names = packages.get(uid % 100000);
-            return names != null && names.contains(DIALER);
+            Map<?, ?> packages =
+                (Map<?, ?>) XposedHelpers.getObjectField(provider, "mPackageMap");
+            Object entry = packages.get(uid % 100000);
+            if (entry instanceof Collection) {
+                return ((Collection<?>) entry).contains(DIALER);
+            }
+            if (entry instanceof Map) {
+                return ((Map<?, ?>) entry).containsKey(DIALER);
+            }
+            return false;
         } catch (Throwable t) {
-            XposedBridge.log("[PhoneStateHook] lookup error: " + t);
+            if (!lookupErrorLogged) {
+                lookupErrorLogged = true;
+                XposedBridge.log("[PhoneStateHook] lookup error (logged once): " + t);
+            }
             return false;
         }
     }
