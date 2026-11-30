@@ -434,7 +434,7 @@ public class MainActivity extends AppCompatActivity {
                 final String file = padShown.get(position);
                 h.name.setText(stripExt(file));
                 boolean cur = file.equals(padCurrent) && isPadPlaying();
-                h.play.setIconResource(cur ? R.drawable.ic_pause : R.drawable.ic_play);
+                h.play.setIconResource(cur ? R.drawable.ic_stop : R.drawable.ic_play);
                 h.play.setOnClickListener(v -> startPad(file, false));
                 h.itemView.setOnClickListener(v -> sendPad(file));
                 h.itemView.setOnLongClickListener(v -> {
@@ -635,6 +635,18 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
+    private void sendStop() {
+        new Thread(() -> {
+            String cmd = "D=" + CUSTOM_DIR + "; U=$(stat -c %U " + DIALER_FILES + ") && "
+                + "echo \"__stop__\" > $D/cmd && chown $U:$U $D/cmd && chmod 600 $D/cmd"
+                + " && (restorecon $D/cmd || true)";
+            final String err = runSu(cmd);
+            if (err != null) {
+                runOnUiThread(() -> showError(err));
+            }
+        }).start();
+    }
+
     private void confirmDeletePad(final String file) {
         new MaterialAlertDialogBuilder(this)
             .setTitle(stripExt(file))
@@ -764,6 +776,8 @@ public class MainActivity extends AppCompatActivity {
         }
         if (isPadPlaying()) {
             padPlayer.pause();
+            padPlayer.seekTo(0);
+            sendStop();
         } else {
             padPlayer.start();
         }
@@ -771,7 +785,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void afterPadState() {
-        padToggle.setIconResource(isPadPlaying() ? R.drawable.ic_pause : R.drawable.ic_play);
+        padToggle.setIconResource(isPadPlaying() ? R.drawable.ic_stop : R.drawable.ic_play);
         padHandler.removeCallbacks(padTick);
         padHandler.post(padTick);
         if (padAdapter != null) {

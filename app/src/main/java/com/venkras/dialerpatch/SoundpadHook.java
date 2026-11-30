@@ -249,6 +249,15 @@ public class SoundpadHook {
             return;
         }
         name = name.trim();
+        if ("__stop__".equals(name)) {
+            if (p == null) {
+                log("stop: no player captured");
+                return;
+            }
+            InterruptHook.cancelCurrent(p);
+            log("stop requested");
+            return;
+        }
         if (name.isEmpty() || name.contains("/") || name.contains("..")) {
             log("bad name: " + name);
             return;

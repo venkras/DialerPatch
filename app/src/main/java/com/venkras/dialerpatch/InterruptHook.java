@@ -122,7 +122,7 @@ public class InterruptHook {
         return null;
     }
 
-    private static void cancelCurrent(Object player) throws Exception {
+    static void cancelCurrent(Object player) throws Exception {
         List<Object[]> hits = new ArrayList<>();
         for (Field pf : player.getClass().getDeclaredFields()) {
             if (Modifier.isStatic(pf.getModifiers())) {
@@ -149,6 +149,7 @@ public class InterruptHook {
             }
         }
         if (hits.isEmpty()) {
+            XposedBridge.log("[InterruptHook] no cancel target found");
             return;
         }
         if (hits.size() != 1) {
