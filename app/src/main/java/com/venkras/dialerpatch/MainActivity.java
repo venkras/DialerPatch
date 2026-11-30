@@ -709,27 +709,7 @@ public class MainActivity extends AppCompatActivity {
         padToggle.setIconResource(R.drawable.ic_play);
         padToggle.setOnClickListener(v -> toggleCurrentPad());
         findViewById(R.id.pad_close).setOnClickListener(v -> closePadPlayer());
-        padSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                android.util.Log.i("DialerPatchApp", "seek " + progress + " fromUser=" + fromUser
-                    + " playerNull=" + (padPlayer == null));
-                if (fromUser && padPlayer != null) {
-                    padPlayer.seekTo(progress);
-                    padTime.setText(fmtTime(progress) + " / " + fmtTime(sb.getMax()));
-                }
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar sb) {
-                padSeeking = true;
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar sb) {
-                padSeeking = false;
-            }
-        });
+        padSeek.setOnTouchListener((v, event) -> true);
         MaterialSwitch local = findViewById(R.id.pad_local);
         local.setChecked(prefs.getBoolean("pad_local", false));
         local.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("pad_local", on).apply());
