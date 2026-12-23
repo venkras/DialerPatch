@@ -34,14 +34,13 @@ public class TtsFallbackHook {
     private static final String AUDIO_DIR = "/audioinjector/";
     private static final String UNSUPPORTED = "dialerpatch_tts_unsupported";
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam) {
-        String sourceDir = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;
-        if (sourceDir == null) {
+    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+        if (bridge == null) {
             return;
         }
         // The wrapper and its coroutine lambdas all reference the anchor string.
         final Set<String> wrapper = new HashSet<>();
-        try (DexKitBridge bridge = DexKitBridge.create(sourceDir)) {
+        try {
             List<ClassData> found = bridge.findClass(FindClass.create()
                 .matcher(ClassMatcher.create().usingStrings(TTS_WRAPPER_ANCHOR)));
             for (ClassData c : found) {
@@ -59,11 +58,11 @@ public class TtsFallbackHook {
             XposedHelpers.findAndHookMethod(TextToSpeech.class, "isLanguageAvailable", Locale.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
                     Object result = param.getResult();
-                    if (!(result instanceof Integer) || (Integer) result >= TextToSpeech.LANG_AVAILABLE
-                            || !calledFrom(wrapper)) {
-                        return;
-                    }
+                    if (!(result instanceof Integer) || !calledFrom(wrapper)) return;
+                    XposedHelpers.removeAdditionalInstanceField(param.thisObject, UNSUPPORTED);
+                    if ((Integer) result >= TextToSpeech.LANG_AVAILABLE) return;
                     XposedHelpers.setAdditionalInstanceField(param.thisObject, UNSUPPORTED, Boolean.TRUE);
                     XposedBridge.log("[TtsFallbackHook] " + param.args[0] + " not supported by TTS (" + result + "), using silence");
                     param.setResult(TextToSpeech.LANG_AVAILABLE);
@@ -78,14 +77,19 @@ public class TtsFallbackHook {
                                 || !Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(param.thisObject, UNSUPPORTED))) {
                             return;
                         }
+                        XposedHelpers.removeAdditionalInstanceField(param.thisObject, UNSUPPORTED);
                         try {
+                            Object listener = XposedHelpers.getObjectField(param.thisObject, "mUtteranceProgressListener");
+                            if (!(listener instanceof UtteranceProgressListener)) {
+                                XposedBridge.log("[TtsFallbackHook] missing listener, keeping platform behavior");
+                                return;
+                            }
                             writeSilence(file);
+                            notifyDone((UtteranceProgressListener) listener, (String) param.args[3]);
                         } catch (Throwable t) {
-                            XposedBridge.log("[TtsFallbackHook] write error: " + t);
+                            XposedBridge.log("[TtsFallbackHook] fallback failed: " + t.getClass().getSimpleName());
                             return;
                         }
-                        notifyDone(param.thisObject, (String) param.args[3]);
-                        XposedBridge.log("[TtsFallbackHook] wrote silence to " + file);
                         param.setResult(TextToSpeech.SUCCESS);
                     }
                 });
@@ -105,12 +109,7 @@ public class TtsFallbackHook {
     }
 
     // The Dialer waits for onDone of the utterance, as it would after real synthesis.
-    private static void notifyDone(Object tts, final String utteranceId) {
-        final UtteranceProgressListener listener =
-            (UtteranceProgressListener) XposedHelpers.getObjectField(tts, "mUtteranceProgressListener");
-        if (listener == null) {
-            return;
-        }
+    private static void notifyDone(UtteranceProgressListener listener, String utteranceId) {
         new Thread(() -> {
             try {
                 Thread.sleep(50);

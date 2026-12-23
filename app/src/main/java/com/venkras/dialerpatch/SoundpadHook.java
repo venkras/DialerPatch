@@ -1,13 +1,16 @@
 package com.venkras.dialerpatch;
 
+import android.media.MediaMetadataRetriever;
+import android.os.SystemClock;
+
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.List;
+import java.util.concurrent.Future;
 
 import org.luckypray.dexkit.DexKitBridge;
 import org.luckypray.dexkit.query.FindMethod;
@@ -21,84 +24,95 @@ import de.robv.android.xposed.callbacks.XCallback;
 
 public class SoundpadHook {
 
-    private static final String PLAYER_ANCHOR = "state change to blocking";
     private static final String PLAY_ANCHOR = "playAllowingMutedCall(%s)";
+    private static final String PLAYER_ANCHOR = "state change to blocking";
+    private static final String SONIC_PLAY_ANCHOR = "playAudioForLocalOrRemoteInternal";
 
+    private static final String CMD_STOP = "__stop__";
+    private static final String CMD_PAUSE = "__pause__";
+    private static final String CMD_RESUME = "__resume__";
+    private static final String CMD_SEEK = "__seek__:";
+    private static final String CMD_PLAY = "__play__:";
+
+    private static final Object LOCK = new Object();
+
+    private static final Object CAPTURE_LOCK = new Object();
     private static volatile Object player;
     private static volatile Object icd;
     private static Method playMethod;
     private static Class<?> icdClass;
-    private static long lastNotReadyLog = 0;
-    private static volatile long lastCapture = 0;
-    private static volatile Object icdLatest;
+    private static File soundsDir;
+    private static File stateFile;
+    private static File tmpDir;
+
+    private static Future<?> currentFuture;
+    private static Object currentHandle;
+    private static Object playbackPlayer;
+    private static String currentName;
+    private static File currentTemp;
+    private static long currentBaseMs;
+    private static long currentStartElapsed;
+    private static long currentDurationMs;
+    private static long currentPositionMs;
+    private static long currentStartWall;
+    private static boolean currentActive;
+    private static boolean currentPlaying;
+    private static boolean currentPaused;
+
+    private static long seq;
+    private static long lastStateWrite;
+    private static long lastNotReadyLog;
+    private static boolean loggedIcd;
+    private static Class<?> playerType;
+    private static final java.util.Set<String> SLOW = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static boolean loggedStateError;
 
     private static void log(String s) {
         XposedBridge.log("[Soundpad] " + s);
     }
 
-    static void install(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null) {
+    static void install(final XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+        if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null
+                || bridge == null) {
             return;
         }
-        final File dir = new File(lpparam.appInfo.dataDir, "files/custom_sounds");
+        soundsDir = new File(lpparam.appInfo.dataDir, "files/custom_sounds");
+        stateFile = new File(soundsDir, "state");
+        tmpDir = new File(soundsDir, "tmp");
+        tmpDir.mkdirs();
+        cleanTmp();
         ClassLoader cl = lpparam.classLoader;
-        try (DexKitBridge bridge = DexKitBridge.create(lpparam.appInfo.sourceDir)) {
+        Method sonicPlay = null;
+        try {
             List<MethodData> play = bridge.findMethod(FindMethod.create()
                 .matcher(MethodMatcher.create().usingStrings(PLAY_ANCHOR)));
             List<MethodData> anchor = bridge.findMethod(FindMethod.create()
                 .matcher(MethodMatcher.create().usingStrings(PLAYER_ANCHOR)));
-            if (play.size() != 1 || anchor.isEmpty()) {
-                log("anchors not found: play=" + play.size() + " player=" + anchor.size());
+            List<MethodData> sonic = bridge.findMethod(FindMethod.create()
+                .matcher(MethodMatcher.create().usingStrings(SONIC_PLAY_ANCHOR)));
+            playMethod = PlaybackUtils.unique(play, cl, m ->
+                !java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == String.class && Future.class.isAssignableFrom(m.getReturnType()));
+            Method state = PlaybackUtils.unique(anchor, cl, PlaybackUtils::playerAnchor);
+            if (playMethod == null || state == null) {
+                log("missing/ambiguous: play=" + play.size() + " player=" + anchor.size());
                 return;
             }
-            playMethod = play.get(0).getMethodInstance(cl);
             playMethod.setAccessible(true);
             icdClass = playMethod.getDeclaringClass();
-            log("play method params: " + playMethod.getParameterTypes().length
-                + " types=" + java.util.Arrays.toString(playMethod.getParameterTypes())
-                + " return=" + playMethod.getReturnType().getName());
-            Class<?> playerClass = anchor.get(0).getMethodInstance(cl).getDeclaringClass();
+            Class<?> playerClass = state.getDeclaringClass();
+            playerType = playerClass;
+            sonicPlay = PlaybackUtils.unique(sonic, cl, PlaybackUtils::callable);
 
-            XC_MethodHook capture = new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam p) {
-                    if (p.thisObject != null) {
-                        if (p.thisObject != player) {
-                            logStack("player captured via " + p.method);
-                        }
-                        player = p.thisObject;
-                        lastCapture = System.currentTimeMillis();
-                    }
-                }
-
-                @Override
-                protected void afterHookedMethod(MethodHookParam p) {
-                    if (p.thisObject != null) {
-                        player = p.thisObject;
-                        lastCapture = System.currentTimeMillis();
-                    }
-                }
-            };
-            for (Constructor<?> k : playerClass.getDeclaredConstructors()) {
-                XposedBridge.hookMethod(k, capture);
+            hookPlayerClass(playerClass);
+            hookIcdClass();
+            hookPlayMethod();
+            if (sonicPlay != null) {
+                hookSonicPlay(sonicPlay);
             }
-            for (Method m : playerClass.getDeclaredMethods()) {
-                if (m.getParameterTypes().length == 0 && m.getReturnType() == boolean.class) {
-                    XposedBridge.hookMethod(m, capture);
-                }
-            }
-            XC_MethodHook icdWatch = new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                @Override
-                protected void afterHookedMethod(MethodHookParam p) {
-                    icdLatest = p.thisObject;
-                    log("icd constructed: " + Integer.toHexString(System.identityHashCode(p.thisObject)));
-                }
-            };
-            for (Constructor<?> k : icdClass.getDeclaredConstructors()) {
-                XposedBridge.hookMethod(k, icdWatch);
-            }
-            log("ready: icd=" + icdClass.getName() + "." + playMethod.getName()
-                + " player=" + playerClass.getName());
+            log("ready: play=" + icdClass.getName() + "." + playMethod.getName()
+                + " player=" + playerClass.getName()
+                + " sonic=" + (sonicPlay == null ? "none" : sonicPlay.getDeclaringClass().getName()));
         } catch (Throwable t) {
             log("install error: " + t);
             return;
@@ -106,179 +120,531 @@ public class SoundpadHook {
         Thread th = new Thread(new Runnable() {
             @Override
             public void run() {
-                loop(dir);
+                loop();
             }
         }, "DialerPatch-soundpad");
         th.setDaemon(true);
         th.start();
     }
 
-    private static void loop(File dir) {
-        File cmd = new File(dir, "cmd");
+    private static void hookPlayerClass(Class<?> playerClass) {
+        XC_MethodHook capture = new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (!p.hasThrowable()) capturePlayer(p.thisObject);
+            }
+        };
+        for (Constructor<?> k : playerClass.getDeclaredConstructors()) {
+            XposedBridge.hookMethod(k, capture);
+        }
+        for (Method m : playerClass.getDeclaredMethods()) {
+            if (m.getParameterTypes().length == 0 && m.getReturnType() == boolean.class) {
+                XposedBridge.hookMethod(m, capture);
+            }
+        }
+    }
+
+    private static void capturePlayer(Object obj) {
+        if (obj == null || obj == player) return;
+        long start = SystemClock.elapsedRealtime();
+        Object linked = PlaybackUtils.findNestedField(obj, icdClass);
+        synchronized (CAPTURE_LOCK) {
+            if (player != null && obj != player) {
+                log("player changed");
+                icd = null;
+            }
+            player = obj;
+            if (linked != null) icd = linked;
+        }
+        logSlow("capture", start);
+    }
+
+    private static void hookIcdClass() {
+        XC_MethodHook watch = new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (!p.hasThrowable()) setIcd(p.thisObject);
+            }
+        };
+        for (Constructor<?> k : icdClass.getDeclaredConstructors()) {
+            XposedBridge.hookMethod(k, watch);
+        }
+    }
+
+    private static void hookPlayMethod() {
+        XposedBridge.hookMethod(playMethod, new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (!p.hasThrowable()) setIcd(p.thisObject);
+            }
+        });
+    }
+
+    private static void setIcd(Object obj) {
+        if (obj == null) {
+            return;
+        }
+        synchronized (CAPTURE_LOCK) {
+            if (icd != null && icd != obj) {
+                log("audio owner changed");
+                player = null;
+            }
+            icd = obj;
+            if (!loggedIcd) {
+                loggedIcd = true;
+                log("audio owner captured");
+            }
+        }
+    }
+
+    private static void hookSonicPlay(Method sonicPlay) {
+        XposedBridge.hookMethod(sonicPlay, new XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                try {
+                    if (PlaybackUtils.sonicBranch(p.thisObject)
+                            && PlaybackUtils.findDirectField(p.thisObject, playerType) != null) {
+                        long start = SystemClock.elapsedRealtime();
+                        stopForEmoji();
+                        logSlow("emoji", start);
+                    }
+                } catch (Throwable t) {
+                    log("emoji stop: " + t.getClass().getSimpleName());
+                }
+            }
+        });
+    }
+
+    private static void logSlow(String action, long start) {
+        long elapsed = SystemClock.elapsedRealtime() - start;
+        if (elapsed > 300 && SLOW.add(action)) {
+            log("slow " + action + " ms=" + elapsed);
+        }
+    }
+
+    private static void cleanTmp() {
+        File[] old = tmpDir.listFiles();
+        if (old == null) {
+            return;
+        }
+        for (File f : old) {
+            f.delete();
+        }
+    }
+
+    private static void loop() {
+        File cmd = new File(soundsDir, "cmd");
         while (true) {
             try {
-                Thread.sleep(300);
+                Thread.sleep(250);
+                synchronized (LOCK) {
+                    updateLocked();
+                }
                 if (cmd.exists()) {
-                    handle(dir, cmd);
+                    File claimed = File.createTempFile(".cmd-", ".read", soundsDir);
+                    try {
+                        if (cmd.renameTo(claimed)) {
+                            long start = SystemClock.elapsedRealtime();
+                            handle(claimed);
+                            logSlow("command", start);
+                        }
+                    } finally {
+                        claimed.delete();
+                    }
                 }
             } catch (InterruptedException e) {
                 return;
             } catch (Throwable t) {
-                log("loop error: " + t);
+                log("loop error: " + t.getClass().getSimpleName());
             }
         }
     }
 
-    private static boolean isFramework(Class<?> c) {
-        String n = c.getName();
-        return n.startsWith("java.") || n.startsWith("android.") || n.startsWith("javax.")
-            || n.startsWith("kotlin.") || n.startsWith("dalvik.") || n.startsWith("j$.");
-    }
-
-    private static Object findIcd(Object p) throws Exception {
-        for (Field pf : p.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(pf.getModifiers())) {
-                continue;
-            }
-            pf.setAccessible(true);
-            Object o = pf.get(p);
-            if (o == null) {
-                continue;
-            }
-            if (icdClass.isInstance(o)) {
-                return o;
-            }
-            if (isFramework(o.getClass())) {
-                continue;
-            }
-            for (Field vf : o.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(vf.getModifiers())) {
-                    continue;
-                }
-                vf.setAccessible(true);
-                Object v = vf.get(o);
-                if (v != null && icdClass.isInstance(v)) {
-                    return v;
-                }
+    private static void updateLocked() {
+        if (currentActive && currentPlaying) {
+            long pos = positionLocked();
+            if (!resolveHandleLocked()) {
+                log("audio start failed or timed out");
+                stopLocked(true, true);
+            } else if (currentDurationMs > 0 && pos >= currentDurationMs && currentHandle != null) {
+                currentPositionMs = currentDurationMs;
+                currentPlaying = false;
+                currentActive = false;
+                currentFuture = null;
+                currentHandle = null;
+                playbackPlayer = null;
+                if (currentTemp != null) currentTemp.delete();
+                currentTemp = null;
             }
         }
-        return null;
+        writeStateLocked(false);
     }
 
-    private static void logStack(String why) {
-        StringBuilder sb = new StringBuilder(why);
-        StackTraceElement[] st = new Throwable().getStackTrace();
-        int n = Math.min(st.length, 30);
-        for (int i = 0; i < n; i++) {
-            sb.append("\n    at ").append(st[i]);
-        }
-        log(sb.toString());
-    }
-
-    private static String dump(Object o) {
-        if (o == null) {
-            return "null";
-        }
-        StringBuilder sb = new StringBuilder();
+    private static boolean resolveHandleLocked() {
+        Future<?> f = currentFuture;
+        if (currentHandle != null) return true;
+        if (f == null || f.isCancelled()) return false;
+        if (!f.isDone()) return SystemClock.elapsedRealtime() - currentStartElapsed < 10000;
         try {
-            for (Field fl : o.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(fl.getModifiers())) {
-                    continue;
-                }
-                fl.setAccessible(true);
-                Object v = fl.get(o);
-                String s = String.valueOf(v);
-                if (s.length() > 60) {
-                    s = s.substring(0, 60);
-                }
-                sb.append(fl.getName()).append('=').append(s).append(' ');
-            }
-        } catch (Throwable t) {
-            sb.append("dump error ").append(t);
+            currentHandle = f.get();
+            return currentHandle != null;
+        } catch (Throwable ignored) {
+            return false;
         }
-        return sb.toString();
+    }
+
+    private static long positionLocked() {
+        if (!currentActive || !currentPlaying) {
+            return currentPositionMs;
+        }
+        long pos = currentBaseMs + (SystemClock.elapsedRealtime() - currentStartElapsed);
+        if (currentDurationMs > 0) {
+            pos = Math.min(pos, currentDurationMs);
+        }
+        return Math.max(currentBaseMs, pos);
+    }
+
+    private static void handle(File cmd) throws Exception {
+        String line = null;
+        try (BufferedReader r = new BufferedReader(new FileReader(cmd))) {
+            line = r.readLine();
+        } catch (Throwable ignored) {
+        }
+        long age = System.currentTimeMillis() - cmd.lastModified();
+        if (age < -2000 || age > 10000 || line == null) return;
+        String command = line.trim();
+        if (command.isEmpty()) {
+            return;
+        }
+        if (CMD_STOP.equals(command)) {
+            synchronized (LOCK) {
+                stopLocked(true, true);
+                writeStateLocked(true);
+            }
+            log("stop");
+            return;
+        }
+        if (CMD_PAUSE.equals(command)) {
+            synchronized (LOCK) {
+                boolean ok = pauseLocked();
+                writeStateLocked(true);
+                if (ok) {
+                    log("pause at " + currentPositionMs + "ms");
+                }
+            }
+            return;
+        }
+        if (CMD_RESUME.equals(command)) {
+            synchronized (LOCK) {
+                boolean ok = resumeLocked();
+                writeStateLocked(true);
+                if (ok) {
+                    log("resume at " + currentPositionMs + "ms");
+                }
+            }
+            return;
+        }
+        if (command.startsWith(CMD_SEEK)) {
+            long ms;
+            try {
+                ms = Long.parseLong(command.substring(CMD_SEEK.length()).trim());
+            } catch (Throwable t) {
+                log("bad seek command");
+                return;
+            }
+            synchronized (LOCK) {
+                boolean ok = seekLocked(ms);
+                writeStateLocked(true);
+                if (ok) {
+                    log("seek to " + ms + "ms");
+                }
+            }
+            return;
+        }
+        String name = command.startsWith(CMD_PLAY) ? command.substring(CMD_PLAY.length()) : command;
+        name = name.trim();
+        if (!validName(name)) {
+            log("bad name");
+            return;
+        }
+        synchronized (LOCK) {
+            playLocked(name, 0);
+            writeStateLocked(true);
+        }
+    }
+
+    private static boolean validName(String name) {
+        return FileOperations.padName(name);
+    }
+
+    private static boolean playLocked(String name, long fromMs) {
+        Object ic = resolveIcd();
+        if (ic == null) {
+            notReady("icd not captured yet");
+            return false;
+        }
+        File original = new File(soundsDir, name);
+        if (!original.isFile()) {
+            log("missing audio");
+            return false;
+        }
+
+        long duration = durationMs(original);
+        if (duration <= 0) {
+            log("duration unavailable");
+            return false;
+        }
+        long start = Math.max(0, fromMs);
+        if (duration > 0 && start >= duration) {
+            start = Math.max(0, duration - 200);
+        }
+        File source = original;
+        File temp = null;
+        if (start > 0) {
+            File candidate = new File(tmpDir, "trim_" + (++seq) + ".wav");
+            long beforeTrim = SystemClock.elapsedRealtime();
+            File trimmed = WavFile.trim(original, start, candidate);
+            logSlow("trim", beforeTrim);
+            if (trimmed != null) {
+                source = trimmed;
+                temp = trimmed;
+            } else {
+                log("cannot trim audio");
+                return false;
+            }
+        }
+        try {
+            Object selected;
+            synchronized (CAPTURE_LOCK) {
+                if (ic != icd) {
+                    if (temp != null) temp.delete();
+                    return false;
+                }
+                selected = player;
+            }
+            stopLocked(true, true);
+            if (selected != null && selected == player && ic == icd) {
+                InterruptHook.cancelCurrent(selected);
+                sleep(180);
+            }
+            if (ic != icd) {
+                if (temp != null) temp.delete();
+                return false;
+            }
+            Object result = playMethod.invoke(ic, source.getAbsolutePath());
+            if (!(result instanceof Future)) throw new IllegalStateException("No playback future");
+            currentFuture = (Future<?>) result;
+            playbackPlayer = selected;
+            currentHandle = null;
+            currentName = name;
+            currentTemp = temp;
+            currentBaseMs = start;
+            currentStartElapsed = SystemClock.elapsedRealtime();
+            currentStartWall = System.currentTimeMillis();
+            currentDurationMs = duration;
+            currentPositionMs = start;
+            currentActive = true;
+            currentPlaying = true;
+            currentPaused = false;
+            log("play");
+            return true;
+        } catch (Throwable t) {
+            if (temp != null) {
+                temp.delete();
+            }
+            log("play error: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static boolean pauseLocked() {
+        if (!currentActive || !currentPlaying) {
+            return false;
+        }
+        if (!canTrimLocked()) return false;
+        long pos = positionLocked();
+        stopLocked(true, false);
+        currentPositionMs = pos;
+        currentActive = true;
+        currentPlaying = false;
+        currentPaused = true;
+        return true;
+    }
+
+    private static boolean resumeLocked() {
+        if (!currentActive || !currentPaused || currentName == null) {
+            return false;
+        }
+        return playLocked(currentName, currentPositionMs);
+    }
+
+    private static boolean canTrimLocked() {
+        return currentName != null && WavFile.read(new File(soundsDir, currentName)) != null;
+    }
+
+    private static boolean seekLocked(long ms) {
+        if (!currentActive || currentName == null) {
+            return false;
+        }
+        long pos = Math.max(0, ms);
+        if (currentDurationMs > 0) {
+            pos = Math.min(pos, Math.max(0, currentDurationMs - 100));
+        }
+        if (!canTrimLocked()) return false;
+        if (currentPaused) {
+            currentPositionMs = pos;
+            return true;
+        }
+        return playLocked(currentName, pos);
+    }
+
+    private static void stopLocked(boolean deleteTemp, boolean clearName) {
+        long beforeStop = SystemClock.elapsedRealtime();
+        Object selected = playbackPlayer;
+        playbackPlayer = null;
+        Future<?> future = currentFuture;
+        Object handle = currentHandle;
+        File temp = currentTemp;
+        currentFuture = null;
+        currentHandle = null;
+        currentTemp = null;
+
+        if (future != null && !future.isDone()) {
+            // Give playback a moment to publish its handle, otherwise the
+            // future is cancelled before we can stop the audio it started.
+            waitDone(future, 350);
+        }
+        if (handle == null && future != null && future.isDone() && !future.isCancelled()) {
+            try {
+                handle = future.get();
+            } catch (Throwable ignored) {
+            }
+        }
+        boolean stopped = handle != null && PlaybackUtils.stopHandle(handle);
+        if (!stopped && future != null && !future.isDone()) {
+            future.cancel(true);
+            waitDone(future, 300);
+        }
+        if (stopped) {
+            sleep(120);
+        } else if (selected != null && selected == player && currentActive) {
+            InterruptHook.cancelCurrent(selected);
+            sleep(120);
+        }
+        if (deleteTemp && temp != null) {
+            temp.delete();
+        }
+        currentActive = false;
+        currentPlaying = false;
+        currentPaused = false;
+        if (clearName) {
+            currentName = null;
+            currentPositionMs = 0;
+            currentDurationMs = 0;
+            currentStartWall = 0;
+        }
+        logSlow("stop", beforeStop);
+    }
+
+    private static void stopForEmoji() {
+        synchronized (LOCK) {
+            if (!currentActive) {
+                return;
+            }
+            stopLocked(true, true);
+            writeStateLocked(true);
+        }
+        log("stopped for emoji");
+    }
+
+    private static Object resolveIcd() {
+        synchronized (CAPTURE_LOCK) {
+            if (icd == null && player != null && icdClass != null) {
+                icd = PlaybackUtils.findNestedField(player, icdClass);
+            }
+            return icd;
+        }
+    }
+
+    private static long durationMs(File file) {
+        long wav = WavFile.durationMs(file);
+        if (wav > 0) {
+            return wav;
+        }
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(file.getAbsolutePath());
+            String value = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (value != null) {
+                return Long.parseLong(value);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                mmr.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private static void waitDone(Future<?> f, long timeoutMs) {
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        while (!f.isDone() && SystemClock.elapsedRealtime() < end) {
+            sleep(20);
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static void notReady(String why) {
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         if (now - lastNotReadyLog > 5000) {
             lastNotReadyLog = now;
             log("not ready: " + why);
         }
     }
 
-    private static void handle(File dir, File cmd) throws Exception {
-        Object p = player;
-        Object ic = icdLatest;
-        String how = "constructor";
-        if (ic == null && p != null) {
-            ic = findIcd(p);
-            how = "player";
-        }
-        if (ic == null) {
-            notReady("icd not captured yet");
+    private static void writeStateLocked(boolean force) {
+        if (stateFile == null) {
             return;
         }
-        if (p != null) {
-            Object viaPlayer = findIcd(p);
-            log("icd via player=" + (viaPlayer == null ? "null" : Integer.toHexString(System.identityHashCode(viaPlayer)))
-                + " latest=" + Integer.toHexString(System.identityHashCode(icdLatest)));
-        }
-        log("using icd from " + how);
-        if (ic != icd) {
-            icd = ic;
-            log("icd instance changed: " + Integer.toHexString(System.identityHashCode(ic))
-                + " player=" + Integer.toHexString(System.identityHashCode(p)));
-        }
-        String name = null;
-        try (BufferedReader r = new BufferedReader(new FileReader(cmd))) {
-            name = r.readLine();
-        } catch (Throwable ignored) {
-        }
-        long age = System.currentTimeMillis() - cmd.lastModified();
-        if (!cmd.delete()) {
-            log("cannot delete cmd file, skipping");
-            Thread.sleep(3000);
+        long now = System.currentTimeMillis();
+        long tick = SystemClock.elapsedRealtime();
+        long minGap = (currentActive || currentPlaying || currentPaused) ? 400 : 5000;
+        if (!force && lastStateWrite != 0 && tick - lastStateWrite < minGap) {
             return;
         }
-        if (age > 10000) {
-            log("stale command ignored");
-            return;
-        }
-        if (name == null) {
-            return;
-        }
-        name = name.trim();
-        if ("__stop__".equals(name)) {
-            if (p == null) {
-                log("stop: no player captured");
-                return;
+        long pos = positionLocked();
+        StringBuilder sb = new StringBuilder(192);
+        sb.append("ready=").append(resolveIcd() != null ? 1 : 0).append('\n');
+        sb.append("active=").append(currentActive ? 1 : 0).append('\n');
+        sb.append("playing=").append(currentPlaying ? 1 : 0).append('\n');
+        sb.append("paused=").append(currentPaused ? 1 : 0).append('\n');
+        sb.append("name=").append(currentName == null ? "" : currentName).append('\n');
+        sb.append("pos=").append(pos).append('\n');
+        sb.append("dur=").append(currentDurationMs).append('\n');
+        sb.append("start=").append(currentStartWall).append('\n');
+        sb.append("updated=").append(now).append('\n');
+        File temp = null;
+        try {
+            temp = File.createTempFile(".state-", ".tmp", soundsDir);
+            try (FileOutputStream fos = new FileOutputStream(temp)) {
+                fos.write(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
-            InterruptHook.cancelCurrent(p);
-            log("stop requested");
-            return;
-        }
-        if (name.isEmpty() || name.contains("/") || name.contains("..")) {
-            log("bad name: " + name);
-            return;
-        }
-        File f = new File(dir, name);
-        if (!f.exists()) {
-            log("no such file: " + name);
-            return;
-        }
-        log("seconds since player capture: " + ((System.currentTimeMillis() - lastCapture) / 1000));
-        Object res = playMethod.invoke(ic, f.getAbsolutePath());
-        log("play " + name + " -> " + (res == null ? "null" : res.getClass().getName()));
-        if (res != null) {
-            try {
-                Method get = res.getClass().getMethod("get", long.class, java.util.concurrent.TimeUnit.class);
-                Object val = get.invoke(res, 3000L, java.util.concurrent.TimeUnit.MILLISECONDS);
-                log("future result: " + (val == null ? "null" : val.getClass().getName()) + " " + dump(val));
-            } catch (java.lang.reflect.InvocationTargetException ite) {
-                log("future failed: " + ite.getCause());
-            } catch (Throwable t) {
-                log("future get not available: " + t);
+            if (!temp.renameTo(stateFile)) throw new java.io.IOException();
+            lastStateWrite = tick;
+        } catch (Throwable t) {
+            if (temp != null) temp.delete();
+            if (!loggedStateError) {
+                loggedStateError = true;
+                log("state publish failed: " + t.getClass().getSimpleName());
             }
         }
     }

@@ -23,31 +23,34 @@ public class InterruptHook {
     private static final String PLAY_ANCHOR = "playAudioForLocalOrRemoteInternal";
     private static final String PLAYER_ANCHOR = "state change to blocking";
     private static volatile boolean loggedTarget = false;
+    private static volatile boolean loggedMissing = false;
 
-    static void install(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null) {
+    static void install(final XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+        if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null
+                || bridge == null) {
             return;
         }
         final File modeFile = new File(lpparam.appInfo.dataDir, "files/custom_sounds/mode");
-        try (DexKitBridge bridge = DexKitBridge.create(lpparam.appInfo.sourceDir)) {
+        try {
             List<MethodData> play = bridge.findMethod(FindMethod.create()
                 .matcher(MethodMatcher.create().usingStrings(PLAY_ANCHOR)));
             List<MethodData> anchor = bridge.findMethod(FindMethod.create()
                 .matcher(MethodMatcher.create().usingStrings(PLAYER_ANCHOR)));
-            if (play.size() != 1 || anchor.isEmpty()) {
-                XposedBridge.log("[InterruptHook] anchors not found: play=" + play.size() + " player=" + anchor.size());
+            Method playMethod = PlaybackUtils.unique(play, lpparam.classLoader, PlaybackUtils::callable);
+            Method state = PlaybackUtils.unique(anchor, lpparam.classLoader, PlaybackUtils::playerAnchor);
+            if (playMethod == null || state == null) {
+                XposedBridge.log("[InterruptHook] ambiguous or missing: play=" + play.size() + " player=" + anchor.size());
                 return;
             }
-            final Class<?> playerClass = anchor.get(0).getMethodInstance(lpparam.classLoader).getDeclaringClass();
-            Method playMethod = play.get(0).getMethodInstance(lpparam.classLoader);
+            final Class<?> playerClass = state.getDeclaringClass();
             XposedBridge.hookMethod(playMethod, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     try {
-                        if (!isInterrupt(modeFile)) {
+                        if (!PlaybackUtils.sonicBranch(param.thisObject) || !isInterrupt(modeFile)) {
                             return;
                         }
-                        Object player = findPlayer(param.thisObject, playerClass);
+                        Object player = PlaybackUtils.findDirectField(param.thisObject, playerClass);
                         if (player == null) {
                             return;
                         }
@@ -75,82 +78,49 @@ public class InterruptHook {
         }
     }
 
-    private static boolean isFramework(Class<?> c) {
-        String n = c.getName();
-        return n.startsWith("java.") || n.startsWith("android.") || n.startsWith("javax.")
-            || n.startsWith("kotlin.") || n.startsWith("dalvik.") || n.startsWith("j$.");
-    }
-
-    private static Object findPlayer(Object self, Class<?> playerClass) throws Exception {
-        for (Field f : self.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(f.getModifiers())) {
-                continue;
-            }
-            f.setAccessible(true);
-            Object v = f.get(self);
-            if (v != null && playerClass.isInstance(v)) {
-                return v;
-            }
-        }
-        return null;
-    }
-
-    private static Method cancelOf(Class<?> c) {
-        for (Class<?> i : c.getInterfaces()) {
-            Method[] ms = i.getDeclaredMethods();
-            if (ms.length != 4) {
-                continue;
-            }
-            Method voidMethod = null;
-            int nonVoid = 0;
-            boolean ok = true;
-            for (Method m : ms) {
-                if (m.getParameterTypes().length != 0) {
-                    ok = false;
-                    break;
-                }
-                if (m.getReturnType() == void.class) {
-                    voidMethod = m;
-                } else {
-                    nonVoid++;
-                }
-            }
-            if (ok && voidMethod != null && nonVoid == 3) {
-                return voidMethod;
-            }
-        }
-        return null;
-    }
-
-    static void cancelCurrent(Object player) throws Exception {
+    /**
+     * Cancels the currently active session held by the Sonic player. Returns
+     * true when a session was found and its cancel method invoked.
+     */
+    static boolean cancelCurrent(Object player) {
         List<Object[]> hits = new ArrayList<>();
         for (Field pf : player.getClass().getDeclaredFields()) {
             if (Modifier.isStatic(pf.getModifiers())) {
                 continue;
             }
-            pf.setAccessible(true);
-            Object o = pf.get(player);
-            if (o == null || isFramework(o.getClass())) {
-                continue;
-            }
-            for (Field vf : o.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(vf.getModifiers())) {
+            try {
+                pf.setAccessible(true);
+                Object o = pf.get(player);
+                if (o == null || PlaybackUtils.isFramework(o.getClass())) {
                     continue;
                 }
-                vf.setAccessible(true);
-                Object v = vf.get(o);
-                if (v == null) {
-                    continue;
+                for (Field vf : o.getClass().getDeclaredFields()) {
+                    if (Modifier.isStatic(vf.getModifiers())) {
+                        continue;
+                    }
+                    try {
+                        vf.setAccessible(true);
+                        Object v = vf.get(o);
+                        if (v == null) {
+                            continue;
+                        }
+                        Method m = PlaybackUtils.cancelMethod(v.getClass());
+                        if (m != null) {
+                            hits.add(new Object[] {v, m,
+                                pf.getName() + "." + vf.getName() + " (" + v.getClass().getName() + ")"});
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
-                Method m = cancelOf(v.getClass());
-                if (m != null) {
-                    hits.add(new Object[] {v, m, pf.getName() + "." + vf.getName() + " (" + v.getClass().getName() + ")"});
-                }
+            } catch (Throwable ignored) {
             }
         }
         if (hits.isEmpty()) {
-            XposedBridge.log("[InterruptHook] no cancel target found");
-            return;
+            if (!loggedMissing) {
+                loggedMissing = true;
+                XposedBridge.log("[InterruptHook] no active playback session");
+            }
+            return false;
         }
         if (hits.size() != 1) {
             if (!loggedTarget) {
@@ -160,14 +130,19 @@ public class InterruptHook {
                     XposedBridge.log("[InterruptHook]   candidate " + h[2]);
                 }
             }
-            return;
+            return false;
         }
         Object[] h = hits.get(0);
         if (!loggedTarget) {
             loggedTarget = true;
             XposedBridge.log("[InterruptHook] cancel target: " + h[2]);
         }
-        ((Method) h[1]).invoke(h[0]);
-        XposedBridge.log("[InterruptHook] cancelled previous playback");
+        try {
+            ((Method) h[1]).invoke(h[0]);
+            return true;
+        } catch (Throwable t) {
+            XposedBridge.log("[InterruptHook] cancel failed: " + t);
+            return false;
+        }
     }
 }

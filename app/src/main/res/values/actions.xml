@@ -1,0 +1,8 @@
+<resources>
+    <item type="id" name="settings" />
+    <item type="id" name="pad_sort" />
+    <item type="id" name="move_up" />
+    <item type="id" name="move_down" />
+    <item type="id" name="pad_rename" />
+    <item type="id" name="pad_delete" />
+</resources>

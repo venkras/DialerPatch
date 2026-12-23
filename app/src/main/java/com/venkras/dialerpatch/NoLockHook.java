@@ -16,22 +16,22 @@ public class NoLockHook {
 
     private static final String ANCHOR = "state change to blocking";
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam) {
-        String sourceDir = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;
-        if (sourceDir == null) {
+    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+        if (bridge == null) {
             return;
         }
-        try (DexKitBridge bridge = DexKitBridge.create(sourceDir)) {
+        try {
             List<MethodData> found = bridge.findMethod(
                 FindMethod.create().matcher(
                     MethodMatcher.create().usingStrings(ANCHOR)
                 )
             );
-            if (found.isEmpty()) {
-                XposedBridge.log("[NoLockHook] anchor method not found");
+            Method state = PlaybackUtils.unique(found, lpparam.classLoader, PlaybackUtils::playerAnchor);
+            if (state == null) {
+                XposedBridge.log("[NoLockHook] no unique player anchor, matches=" + found.size());
                 return;
             }
-            Class<?> cls = found.get(0).getMethodInstance(lpparam.classLoader).getDeclaringClass();
+            Class<?> cls = state.getDeclaringClass();
             Method target = null;
             int count = 0;
             for (Method m : cls.getDeclaredMethods()) {

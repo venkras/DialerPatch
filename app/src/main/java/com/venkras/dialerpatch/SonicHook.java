@@ -22,22 +22,19 @@ public class SonicHook {
     private static final String KEY_PREFIX = "SONIC_KEY_";
     private static final String PATH_MARK = "datadownloadfile";
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam) {
-        String sourceDir = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;
-        if (sourceDir == null) {
+    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+        if (bridge == null) {
             return;
         }
         Method target = null;
-        try (DexKitBridge bridge = DexKitBridge.create(sourceDir)) {
+        try {
             List<MethodData> found = bridge.findMethod(
                 FindMethod.create().matcher(
                     MethodMatcher.create().usingStrings(PLAY_STRING)
                 )
             );
             XposedBridge.log("[SonicHook] methods found: " + found.size());
-            if (!found.isEmpty()) {
-                target = found.get(0).getMethodInstance(lpparam.classLoader);
-            }
+            target = PlaybackUtils.unique(found, lpparam.classLoader, PlaybackUtils::callable);
         } catch (Throwable t) {
             XposedBridge.log("[SonicHook] search error: " + t);
         }
@@ -51,6 +48,7 @@ public class SonicHook {
             protected void beforeHookedMethod(MethodHookParam param) {
                 try {
                     Object self = param.thisObject;
+                    if (!PlaybackUtils.sonicBranch(self)) return;
                     String emoji = null;
                     Field pathField = null;
                     boolean pathIsFuture = false;
@@ -71,7 +69,7 @@ public class SonicHook {
                         }
                         String s = String.valueOf(v);
                         if (s.startsWith("Optional[" + KEY_PREFIX) && s.endsWith("]")) {
-                            emoji = s.substring(9 + KEY_PREFIX.length(), s.length() - 1).toLowerCase();
+                            emoji = s.substring(9 + KEY_PREFIX.length(), s.length() - 1).toLowerCase(java.util.Locale.ROOT);
                         } else if (v instanceof String && s.contains(PATH_MARK)) {
                             pathField = f;
                             pathIsFuture = isFuture;
@@ -99,7 +97,7 @@ public class SonicHook {
                     } else {
                         pathField.set(self, newPath);
                     }
-                    XposedBridge.log("[SonicHook] " + emoji + ": replaced with " + newPath);
+                    XposedBridge.log("[SonicHook] " + emoji + ": custom audio");
                 } catch (Throwable t) {
                     XposedBridge.log("[SonicHook] replace error: " + t);
                 }

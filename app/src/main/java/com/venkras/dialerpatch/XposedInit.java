@@ -46,69 +46,112 @@ public class XposedInit implements IXposedHookLoadPackage, IXposedHookZygoteInit
             return;
         }
 
-        PixelFeatureHook.install(lpparam);
-
-        ClassLoader classLoader = lpparam.classLoader;
-        Class<?> targetClass = null;
-
-        long currentVersionCode = getAppVersionCode(lpparam);
-        File cacheFile = getCacheFile(lpparam);
-
-        if (currentVersionCode != -1 && cacheFile != null && cacheFile.exists()) {
-            String cachedName = readCache(cacheFile, currentVersionCode);
-            if (cachedName != null && !cachedName.isEmpty()) {
-                targetClass = XposedHelpers.findClassIfExists(cachedName, classLoader);
-                if (targetClass != null) {
-                    XposedBridge.log("[DialerPatch] Loaded class from cache: " + cachedName);
-                } else {
-                    XposedBridge.log("[DialerPatch] Cached class not found in ClassLoader, invalidating cache.");
-                }
-            }
-        }
-
-        if (targetClass == null) {
-            XposedBridge.log("[DialerPatch] Class not found in cache. Starting DexKit search...");
-            String foundClassName = findClassWithDexKit(lpparam);
-
-            if (foundClassName != null) {
-                targetClass = XposedHelpers.findClassIfExists(foundClassName, classLoader);
-                if (targetClass != null) {
-                    XposedBridge.log("[DialerPatch] DexKit successfully found class: " + foundClassName);
-                    if (currentVersionCode != -1 && cacheFile != null) {
-                        writeCache(cacheFile, currentVersionCode, foundClassName);
-                    }
-                }
-            }
-        }
-
+        long start = System.nanoTime();
+        XposedBridge.log("[DialerPatch] process=" + lpparam.processName);
+        isolated("PixelFeatureHook", () -> PixelFeatureHook.install(lpparam));
+        DexKitBridge bridge = null;
         try {
-            if (loadDexKitNativeLibrary()) {
-                SonicHook.install(lpparam);
-                InterruptHook.install(lpparam);
-                SoundpadHook.install(lpparam);
-                NoLockHook.install(lpparam);
-                RecordingHook.install(lpparam);
-                TtsFallbackHook.install(lpparam);
-		SilenceAudioHook.install(lpparam);
-            }
-        } catch (Throwable t) {
-            XposedBridge.log("[DialerPatch] hooks error: " + t);
-        }
-
-        if (targetClass != null) {
-            try {
-                java.lang.reflect.Method target = findTargetMethod(targetClass);
-                if (target == null) {
-                    XposedBridge.log("[DialerPatch] Target method not found in " + targetClass.getName());
-                } else {
-                    XposedBridge.hookMethod(target, XC_MethodReplacement.returnConstant(true));
-                    XposedBridge.log("[DialerPatch] Successfully hooked method " + target.getName() + "() to return true");
+            long create = System.nanoTime();
+            if (loadDexKitNativeLibrary() && lpparam.appInfo != null
+                    && lpparam.appInfo.sourceDir != null) {
+                try {
+                    bridge = DexKitBridge.create(lpparam.appInfo.sourceDir);
+                } catch (Throwable t) {
+                    XposedBridge.log("[DialerPatch] bridge: " + t.getClass().getSimpleName());
                 }
-            } catch (Throwable t) {
-                XposedBridge.log("[DialerPatch] Error hooking method " + TARGET_METHOD + ": " + t.getMessage());
             }
-        } else {
-            XposedBridge.log("[DialerPatch] Failed to find target class in " + TARGET_PACKAGE);
+            XposedBridge.log("[DialerPatch/timing] DexKitBridge.create: " + elapsedMs(create) + " ms");
+            final DexKitBridge index = bridge;
+            java.lang.reflect.Method target = null;
+            long search = System.nanoTime();
+            try {
+                target = resolveTarget(lpparam, index);
+            } catch (Throwable t) {
+                XposedBridge.log("[DialerPatch] target: " + t.getClass().getSimpleName());
+            }
+            XposedBridge.log("[DialerPatch/timing] class search: " + elapsedMs(search) + " ms");
+            long install = System.nanoTime();
+            if (index != null) {
+                isolated("SonicHook", () -> SonicHook.install(lpparam, index));
+                isolated("SonicButtonHook", () -> SonicButtonHook.install(lpparam, index));
+                isolated("InterruptHook", () -> InterruptHook.install(lpparam, index));
+                isolated("SoundpadHook", () -> SoundpadHook.install(lpparam, index));
+                isolated("NoLockHook", () -> NoLockHook.install(lpparam, index));
+                isolated("RecordingHook", () -> RecordingHook.install(lpparam, index));
+                isolated("TtsFallbackHook", () -> TtsFallbackHook.install(lpparam, index));
+                isolated("SilenceAudioHook", () -> SilenceAudioHook.install(lpparam));
+                isolated("HideCompanyChipHook", () -> HideCompanyChipHook.install(lpparam, index));
+            } else {
+                XposedBridge.log("[DialerPatch] bridge unavailable");
+            }
+            if (target != null) {
+                XposedBridge.hookMethod(target, XC_MethodReplacement.returnConstant(true));
+                XposedBridge.log("[DialerPatch] enabled method=" + target);
+            } else {
+                XposedBridge.log("[DialerPatch] no unique enabled method");
+            }
+            XposedBridge.log("[DialerPatch/timing] hook install: " + elapsedMs(install) + " ms");
+        } catch (Throwable t) {
+            XposedBridge.log("[DialerPatch] startup: " + t.getClass().getSimpleName());
+        } finally {
+            closeBridge(bridge);
+            XposedBridge.log("[DialerPatch/timing] total: " + elapsedMs(start) + " ms");
+        }
+    }
+
+    private static void isolated(String name, Runnable installer) {
+        try {
+            installer.run();
+        } catch (Throwable t) {
+            XposedBridge.log("[DialerPatch] " + name + " failed: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private java.lang.reflect.Method resolveTarget(XC_LoadPackage.LoadPackageParam lp, DexKitBridge bridge) {
+        long version = getAppVersionCode(lp);
+        File file = getCacheFile(lp);
+        boolean cacheable = version != -1 && file != null;
+        if (cacheable && file.isFile()) {
+            String name = readCache(file, version);
+            if (name != null) {
+                try {
+                    Class<?> cls = XposedHelpers.findClassIfExists(name, lp.classLoader);
+                    java.lang.reflect.Method cached = cls == null ? null : findTargetMethod(cls);
+                    if (cached != null) return cached;
+                } catch (Throwable ignored) {
+                    // A stale descriptor should not prevent a fresh search.
+                }
+                XposedBridge.log("[DialerPatch] incompatible cached target");
+            }
+        }
+        if (bridge == null) return null;
+        List<ClassData> classes = bridge.findClass(FindClass.create()
+            .matcher(ClassMatcher.create().usingStrings(TARGET_STRING)));
+        java.lang.reflect.Method match = null;
+        for (ClassData data : classes) {
+            Class<?> cls = XposedHelpers.findClassIfExists(data.getName(), lp.classLoader);
+            if (cls == null) continue;
+            java.lang.reflect.Method candidate = findTargetMethod(cls);
+            if (candidate == null) continue;
+            if (match != null) return null;
+            match = candidate;
+        }
+        if (cacheable && match != null) writeCache(file, version, match.getDeclaringClass().getName());
+        return match;
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000L;
+    }
+
+    private static void closeBridge(DexKitBridge bridge) {
+        if (bridge == null) {
+            return;
+        }
+        try {
+            bridge.close();
+        } catch (Throwable t) {
+            XposedBridge.log("[DialerPatch] bridge close error: " + t);
         }
     }
 
@@ -125,37 +168,6 @@ public class XposedInit implements IXposedHookLoadPackage, IXposedHookZygoteInit
             }
         }
         return count == 1 ? fallback : null;
-    }
-
-    private String findClassWithDexKit(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!loadDexKitNativeLibrary()) {
-            XposedBridge.log("[DialerPatch] Failed to load DexKit native library");
-            return null;
-        }
-
-        String sourceDir = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;
-        if (sourceDir == null) {
-            XposedBridge.log("[DialerPatch] App sourceDir is null");
-            return null;
-        }
-
-        try (DexKitBridge bridge = DexKitBridge.create(sourceDir)) {
-            List<ClassData> results = bridge.findClass(
-                FindClass.create()
-                    .matcher(
-                        ClassMatcher.create()
-                            .usingStrings(TARGET_STRING)
-                    )
-            );
-
-            if (!results.isEmpty()) {
-                return results.get(0).getName();
-            }
-        } catch (Throwable t) {
-            XposedBridge.log("[DialerPatch] DexKitBridge search error: " + t.getMessage());
-        }
-
-        return null;
     }
 
     private synchronized boolean loadDexKitNativeLibrary() {
@@ -233,6 +245,7 @@ public class XposedInit implements IXposedHookLoadPackage, IXposedHookZygoteInit
 
     private String readCache(File cacheFile, long currentVersionCode) {
         try (FileInputStream fis = new FileInputStream(cacheFile)) {
+            if (cacheFile.length() > 4096) return null;
             byte[] data = new byte[(int) cacheFile.length()];
             int bytesRead = fis.read(data);
             if (bytesRead <= 0) return null;
