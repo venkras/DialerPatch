@@ -5,9 +5,7 @@ import android.media.MediaPlayer;
 import android.net.Uri;
 
 import java.io.FileDescriptor;
-import java.lang.reflect.Member;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.regex.Pattern;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -27,24 +25,30 @@ public class SilenceAudioHook {
             "recording_disclosure",
     };
 
+    private static final String[] AUDIOINJECTOR_MARKERS = {
+            "starting_beep_sound",
+            "ending_beep_sound",
+            "starting_voice",
+            "ending_voice",
+    };
+
+    private static final Pattern NUMERIC_AUDIO_FILE =
+            Pattern.compile("^\\d+(_[a-z0-9_-]+)?(\\.[a-z0-9]+)?$");
+
     public static void install(XC_LoadPackage.LoadPackageParam lpparam) {
-        List<Member> installed = new ArrayList<>(4);
         try {
-            installed.add(hookStringDataSource().getHookedMethod());
-            installed.add(hookUriDataSource().getHookedMethod());
-            XC_MethodHook.Unhook fd = hookFdDataSource();
-            if (fd != null) installed.add(fd.getHookedMethod());
-            installed.add(hookStart().getHookedMethod());
+            hookStringDataSource();
+            hookUriDataSource();
+            hookFdDataSource();
+            hookStart();
+            XposedBridge.log(TAG + "hooked audio for [" + MediaPlayer.class.getName() + "]");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "registration failed: " + t.getClass().getSimpleName());
-        } finally {
-            XposedBridge.log(TAG + "registered " + installed.size() + "/4 in "
-                    + lpparam.processName + ": " + installed);
         }
     }
 
-    private static XC_MethodHook.Unhook hookStringDataSource() {
-        return XposedHelpers.findAndHookMethod(
+    private static void hookStringDataSource() {
+        XposedHelpers.findAndHookMethod(
                 MediaPlayer.class, "setDataSource", String.class,
                 new XC_MethodHook() {
                     @Override
@@ -58,8 +62,8 @@ public class SilenceAudioHook {
                 });
     }
 
-    private static XC_MethodHook.Unhook hookUriDataSource() {
-        return XposedHelpers.findAndHookMethod(
+    private static void hookUriDataSource() {
+        XposedHelpers.findAndHookMethod(
                 MediaPlayer.class, "setDataSource", Context.class, Uri.class,
                 new XC_MethodHook() {
                     @Override
@@ -73,9 +77,9 @@ public class SilenceAudioHook {
                 });
     }
 
-    private static XC_MethodHook.Unhook hookFdDataSource() {
+    private static void hookFdDataSource() {
         try {
-            return XposedHelpers.findAndHookMethod(
+            XposedHelpers.findAndHookMethod(
                     MediaPlayer.class, "setDataSource", FileDescriptor.class,
                     new XC_MethodHook() {
                         @Override
@@ -89,14 +93,26 @@ public class SilenceAudioHook {
                     });
         } catch (Throwable t) {
             XposedBridge.log(TAG + "FD hook skipped: " + t.getClass().getSimpleName());
-            return null;
         }
     }
 
-    private static XC_MethodHook.Unhook hookStart() {
-        return XposedHelpers.findAndHookMethod(
+    private static void hookStart() {
+        XposedHelpers.findAndHookMethod(
                 MediaPlayer.class, "start",
                 new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object f = XposedHelpers.getAdditionalInstanceField(
+                                param.thisObject, FLAG);
+                        if (!Boolean.TRUE.equals(f)) return;
+
+                        try {
+                            ((MediaPlayer) param.thisObject).setVolume(0f, 0f);
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "pre-start mute error: " + t.getMessage());
+                        }
+                    }
+
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         Object f = XposedHelpers.getAdditionalInstanceField(
@@ -141,6 +157,14 @@ public class SilenceAudioHook {
         String lower = s.toLowerCase();
         for (String m : MARKERS) {
             if (lower.contains(m)) return true;
+        }
+
+        if (lower.contains("/audioinjector/")) {
+            String name = lower.substring(lower.lastIndexOf('/') + 1);
+            if (NUMERIC_AUDIO_FILE.matcher(name).matches()) return true;
+            for (String m : AUDIOINJECTOR_MARKERS) {
+                if (name.contains(m)) return true;
+            }
         }
         return false;
     }
