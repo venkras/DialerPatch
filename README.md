@@ -55,7 +55,7 @@ Open the DialerPatch app. There is one block for each emoji with Choose, Play an
 
 ## Call recording
 
-The module can unlock the Dialer's built-in call recording in countries where it is disabled. The Dialer's own voice announcement that recording has started is not removed.
+The module can unlock the Dialer's built-in call recording in countries where it is disabled. The Dialer's own voice announcement that recording has started is removed.
 
 Recording laws differ between countries, and many require the consent of the other person. You are responsible for how you use this feature.
 
