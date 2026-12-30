@@ -5,6 +5,7 @@ Xposed module for Phone by Google (`com.google.android.dialer`). It enables Audi
 ## Features
 
 - **Soundpad** with batch import, categories, favorites, search, manual ordering and multi-selection. Preview tracks locally or send them during a call.
+- **UwUpad** with search, language filters, tags, local preview and import into a soundpad category. A personal API key is optional for local use and required for the online catalog.
 - **Waveform editor** with zoom, adjustable start and end points, selection playback and export as a copy or replacement.
 - **Audio Emoji preview** with pause, resume and seeking on this phone.
 - **Backup and restore** for sounds, library organization and preferences. ZIP backups are unencrypted. Store them privately and make a fresh backup before replacing your library.
@@ -13,7 +14,7 @@ Xposed module for Phone by Google (`com.google.android.dialer`). It enables Audi
 - **Enable Audio Emoji** when they are disabled by a server-side flag.
 - **Custom sounds**: replace any of the six Audio Emoji sounds with your own file from a settings screen in the module app.
 - **No button lock**: the Audio Emoji buttons are blocked only while the on-screen animation plays, not for an extra second after the sound.
-- **Call recording without announcement** 
+- **Call recording** on supported configurations. Announcement behavior depends on your device and Phone build.
 - **Pixel builds on other phones**: `-pixel2026` Dialer builds no longer say "This device is not supported", and Audio Emoji reach the other person (see below).
 
 ## How it works
@@ -63,11 +64,19 @@ Open the DialerPatch app. There is one block for each emoji with Choose, Play an
 
 The row play button previews a sound on this phone. During a call, tap the row to send the sound. Long-press a row to select sounds. Select one to open the waveform editor. Use **Save a copy** to keep both versions. The Audio Emoji interruption switch controls whether each new emoji stops the previous one. The local playback switch controls whether you also hear the soundpad track you send.
 
+After updating the module, restart Phone by Google before testing the soundpad. Playback commands are tied to the active call. Ending the call cancels pending playback.
+
 End the call before restoring a ZIP. Restore replaces the library and settings. Save a separate backup of the destination device first. Keep free space for the archive, unpacked sounds and a second copy for Phone by Google. The archive has checksums to detect corruption. Only import backups you trust.
 
 If rollback is pending, keep the app installed, keep its data and the original ZIP, check storage and root access, then reopen DialerPatch. **Retry** resumes rollback. If it still fails, copy the report from **Diagnostics**. The restore stage and error code help identify the failing operation without sending file names. A working root check alone cannot confirm that file replacement succeeded.
 
 If Android cannot confirm a settings write during restore, DialerPatch saves the settings in a private local file. It updates that file as you edit your preferences and loads it before choosing the language and theme. Diagnostics shows when local storage is active. If saving fails, check free space and export a ZIP before closing the app.
+
+### Optional UwUpad catalog
+
+Create a personal key in your [0pad account settings](https://v0.uwupad.me/) under **Developer API**. In DialerPatch, enter it under **Settings → UwUpad API key**, then open the **UwUpad** tab. The key is encrypted on this device and excluded from backups. Removing it in DialerPatch only removes the local copy.
+
+Search or leave the field empty to browse popular or recent sounds across all categories. Select one or more languages or reset to **All languages**. Tap folded tags to expand them. The API feed can differ from the website. Preview plays locally and uses the [UwUpad download API](https://github.com/UwUpad/v0-docs). Choose **Add** and a category to keep a WAV in your soundpad. The catalog limits preview and import to 120 seconds, 12 MiB per download and 32 MiB of decoded PCM. These limits apply only to UwUpad. Only use effects you have permission to use.
 
 ## Call recording
 

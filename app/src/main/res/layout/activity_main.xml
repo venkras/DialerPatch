@@ -18,7 +18,7 @@
         style="@style/Widget.Material3.TabLayout"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:tabMode="fixed" />
+        app:tabMode="auto" />
 
     <FrameLayout
         android:id="@+id/pages"
@@ -201,6 +201,7 @@
                 android:layout_gravity="center_horizontal"
                 android:visibility="gone" />
         </LinearLayout>
+        <include layout="@layout/uwupad_panel" />
     </FrameLayout>
 
     <com.google.android.material.card.MaterialCardView

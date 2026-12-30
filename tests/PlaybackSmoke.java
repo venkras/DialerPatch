@@ -20,6 +20,7 @@ final class PlaybackSmoke implements PadPlayback.Backend {
     private CompletableFuture<Object> next;
     private boolean connected = true;
     private boolean emoji;
+    private boolean stopWorks = true;
 
     private CountDownLatch metadata;
     private final CountDownLatch release = new CountDownLatch(1);
@@ -45,7 +46,7 @@ final class PlaybackSmoke implements PadPlayback.Backend {
         started.add(source);
         return next;
     }
-    @Override public boolean stopHandle(Object handle) { stopped.add(handle); return true; }
+    @Override public boolean stopHandle(Object handle) { stopped.add(handle); return stopWorks; }
 
     static void run(Path root, Path wav) throws Exception {
         PlaybackSmoke device = new PlaybackSmoke();
@@ -157,6 +158,24 @@ final class PlaybackSmoke implements PadPlayback.Backend {
         pad.advance(11003, 11003);
         assert device.stopped.get(device.stopped.size()-1).equals("final");
         assert pad.phase() == PadPlayback.Phase.DISCONNECTED;
+        // A failed Stop must not launch another track over the previous one.
+        pad.reset(true, 12000);
+        device.next = CompletableFuture.completedFuture("cannot-stop");
+        assert pad.play(TRACK, 12001);
+        device.jobs.remove().run();
+        pad.advance(12002, 12002);
+        assert pad.phase() == PadPlayback.Phase.PLAYING;
+        int starts = device.started.size();
+        device.stopWorks = false;
+        assert pad.play(TRACK, 12003);
+        device.jobs.remove().run();
+        pad.advance(12004, 12004);
+        assert pad.phase() == PadPlayback.Phase.ERROR && device.started.size() == starts;
+        device.stopWorks = true;
+        assert pad.play(TRACK, 12005);
+        device.jobs.remove().run();
+        pad.advance(12006, 12006);
+        assert pad.phase() == PadPlayback.Phase.PLAYING && device.started.size() == starts + 1;
         System.out.println("Playback preparation, late handle, Stop, seek, disconnect and timeout checks passed");
     }
 }

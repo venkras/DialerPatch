@@ -117,6 +117,7 @@ public class MainActivity extends AppCompatActivity {
     private TabLayout tabs;
     private View emojiPage;
     private View padPage;
+    private UwupadPanel online;
     private EditText padSearch;
     private TextView padEmpty;
     private final List<String> padShown = new ArrayList<>();
@@ -331,6 +332,7 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         if (recovering) return;
         resumed = true;
+        online.resume();
         String signature = Appearance.signature(prefs);
         if (appearanceSignature != null && !appearanceSignature.equals(signature)) {
             recreate();
@@ -351,6 +353,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        online.cancel();
         catalogGeneration++;
         if (catalogTask != null) catalogTask.cancel(true);
         resetRemote();
@@ -364,6 +367,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        online.destroy();
         if (recoveryDialog != null) recoveryDialog.dismiss();
         stopPlayer();
         closePreviewQuiet();
@@ -493,10 +497,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void finishEmoji(String error) {
         runOnUiThread(() -> {
-            if (!uiLive() || !resumed) {
-                android.util.Log.d("DialerPatchApp", "late emoji result ignored");
-                return;
-            }
+            if (!uiLive() || !resumed) return;
             if (error != null) showError(error);
             render();
         });
@@ -789,8 +790,10 @@ public class MainActivity extends AppCompatActivity {
         padEmpty = findViewById(R.id.pad_empty);
         RecyclerView rv = findViewById(R.id.pad_list);
 
+        online = new UwupadPanel(this, this::scanPad);
         tabs.addTab(tabs.newTab().setText(getString(R.string.emoji)));
         tabs.addTab(tabs.newTab().setText(getString(R.string.soundpad)));
+        tabs.addTab(tabs.newTab().setText(R.string.uw_name));
         tabs.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
             public void onTabSelected(TabLayout.Tab tab) {
@@ -1024,7 +1027,9 @@ public class MainActivity extends AppCompatActivity {
         padSeeking = false;
         findViewById(R.id.pad_close).setContentDescription(getString(
             pos == 0 ? R.string.close_preview : R.string.hide_player));
-        if (pos == 0) resetRemote();
+        if (pos != 1) resetRemote();
+        online.show(pos == 2);
+        if (pos == 2) padPlayerView.setVisibility(View.GONE);
         if (resumed) {
             padHandler.removeCallbacks(padTick);
             if (pos == 1) padHandler.post(padTick);
@@ -1946,7 +1951,7 @@ public class MainActivity extends AppCompatActivity {
             }
             renderPadPlayer();
             // The prepared callback and tab switch restart updates when needed.
-            if (emojiVisible() && !emojiPrepared) return;
+            if (padPage.getVisibility() != View.VISIBLE && !emojiPrepared) return;
             long delay = emojiVisible() ? 200
                 : (isPadPlaying() || (remote.known && remote.active)) ? 250 : 1000;
             padHandler.postDelayed(this, delay);
@@ -2124,6 +2129,10 @@ public class MainActivity extends AppCompatActivity {
      */
     private void renderPadPlayer() {
         if (padPlayerView == null) {
+            return;
+        }
+        if (!emojiVisible() && padPage.getVisibility() != View.VISIBLE) {
+            padPlayerView.setVisibility(View.GONE);
             return;
         }
         if (emojiVisible()) {

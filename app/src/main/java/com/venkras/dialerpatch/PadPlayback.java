@@ -154,7 +154,7 @@ final class PadPlayback {
                 old.handle = old.future.get(0, TimeUnit.MILLISECONDS);
             if (old.handle != null) {
                 if (backend.stopHandle(old.handle)) startAfter = now + 120;
-                else if (phase == Phase.STOPPING || phase == Phase.PAUSED)
+                else if (phase == Phase.STOPPING || phase == Phase.PAUSED || phase == Phase.PREPARING)
                     throw new IllegalStateException("Unable to stop playback");
             }
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException ignored) {

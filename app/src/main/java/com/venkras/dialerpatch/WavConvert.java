@@ -26,6 +26,10 @@ final class WavConvert {
     }
 
     static void convertToWav(File input, File output, boolean editor) throws Exception {
+        convertToWav(input, output, editor, Long.MAX_VALUE);
+    }
+
+    static void convertToWav(File input, File output, boolean editor, long maxPcmBytes) throws Exception {
         File pcm = File.createTempFile(".decode-", ".pcm", output.getParentFile());
         MediaExtractor extractor = null;
         MediaCodec codec = null;
@@ -50,7 +54,7 @@ final class WavConvert {
             try (RandomAccessFile raf = new RandomAccessFile(pcm, "rw")) {
                 raf.setLength(0);
                 if ("audio/raw".equals(mime)) {
-                    copyRaw(extractor, raf, encoding);
+                    copyRaw(extractor, raf, encoding, maxPcmBytes);
                 } else {
                     codec = MediaCodec.createDecoderByType(mime);
                     codec.configure(format, null, null, 0);
@@ -103,6 +107,7 @@ final class WavConvert {
                                 out.position(info.offset);
                                 out.limit(info.offset + info.size);
                                 writePcm(raf, out, encoding);
+                                if (raf.getFilePointer() > maxPcmBytes) throw new java.io.IOException();
                             }
                             codec.releaseOutputBuffer(outIndex, false);
                             if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -147,7 +152,7 @@ final class WavConvert {
         return -1;
     }
 
-    private static void copyRaw(MediaExtractor extractor, RandomAccessFile out, int encoding) throws Exception {
+    private static void copyRaw(MediaExtractor extractor, RandomAccessFile out, int encoding, long maxPcmBytes) throws Exception {
         ByteBuffer buffer = ByteBuffer.allocateDirect(65536);
         while (true) {
             if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
@@ -157,6 +162,7 @@ final class WavConvert {
             buffer.position(0);
             buffer.limit(size);
             writePcm(out, buffer, encoding);
+            if (out.getFilePointer() > maxPcmBytes) throw new java.io.IOException();
             if (!extractor.advance()) return;
         }
     }

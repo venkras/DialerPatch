@@ -74,7 +74,6 @@
     <string name="move_up">Переместить выше</string>
     <string name="new_version">Доступна версия %1$s.</string>
     <string name="newest_first">Сначала новые</string>
-    <string name="no_active_call">Нет активного звонка</string>
     <string name="no_su">Не удалось найти su</string>
     <string name="no_tag">В ответе нет версии релиза</string>
     <string name="no_updates">Обновления</string>
@@ -101,7 +100,6 @@
     <string name="seek_hint">Пауза и перемотка доступны для WAV PCM16</string>
     <string name="seekable">С перемоткой</string>
     <string name="send_hint">Нажмите на звук для отправки в звонок</string>
-    <string name="send_to_call">Отправить в звонок</string>
     <string name="settings">Настройки</string>
     <string name="show_player">Показать плеер</string>
     <string name="sort">Сортировка</string>
@@ -140,7 +138,6 @@
     <string name="category_exists">Такая категория уже есть</string>
     <string name="category_none">Без категории</string>
     <string name="category_remove">Удалить категорию «%1$s»? Звуки останутся в библиотеке.</string>
-    <string name="category_manage">Выберите категорию для переименования или удаления.</string>
     <string name="category_intro">Создайте категорию, затем удерживайте звук, чтобы переместить его.</string>
     <string name="category_done">Перемещено звуков: %1$d</string>
     <string name="category_save">Сохранить</string>
@@ -209,4 +206,64 @@
     <string name="settings_local_active">Настройки · Сохраняются в локальном файле</string>
     <string name="settings_local_failed">Настройки · Ошибка локального сохранения. Проверьте свободное место и создайте ZIP-копию.</string>
     <string name="command_rejected">Звонилке не удалось выполнить команду саундпада.</string>
+    <string name="uw_name">UwUpad</string>
+    <string name="uw_intro">Для поиска добавьте ключ в разделе «Настройки → API-ключ UwUpad».</string>
+    <string name="uw_settings">API-ключ UwUpad</string>
+    <string name="uw_token">Личный API-ключ</string>
+    <string name="uw_open">Открыть 0pad</string>
+    <string name="uw_connect">Подключить UwUpad</string>
+    <string name="uw_replace">Управление ключом UwUpad</string>
+    <string name="uw_instructions">Войдите на v0.uwupad.me, откройте My Account → Developer API, укажите имя ключа и нажмите Create Key. Вставьте его ниже. Ключ хранится на устройстве в зашифрованном виде и не входит в резервные копии. Поисковые запросы отправляются в UwUpad.</string>
+    <string name="uw_verify">Сохранить</string>
+    <string name="uw_remove">Удалить</string>
+    <string name="uw_saved">UwUpad подключён</string>
+    <string name="uw_removed">Ключ удалён с устройства</string>
+    <string name="uw_working">Подождите…</string>
+    <string name="uw_invalid">Доступ запрещён. Проверьте API-ключ и права аккаунта.</string>
+    <string name="uw_limit">Достигнут лимит запросов UwUpad. Повторите позже.</string>
+    <string name="uw_size">Ответ превышает допустимый размер. Лимит для аудио — 12 МБ.</string>
+    <string name="uw_network">Не удалось получить данные UwUpad. Проверьте подключение или повторите позже.</string>
+    <string name="uw_storage">Ошибка доступа к зашифрованному ключу. Попробуйте удалить ключ и добавить заново.</string>
+    <string name="uw_decode">Не удалось обработать эффект в пределах ограничений размера и длительности.</string>
+    <string name="uw_category_lost">Категория больше не существует. Выберите другую.</string>
+    <string name="uw_added">Добавлено в саундпад</string>
+    <string name="uw_copy">%1$s (%2$d)</string>
+    <string name="uw_search">Поиск звуков</string>
+    <string name="uw_popular">Популярные</string>
+    <string name="uw_new">Новые</string>
+    <string name="uw_find">Найти</string>
+    <string name="uw_hint">Оставьте поле пустым, чтобы посмотреть каталог.</string>
+    <string name="uw_empty">Звуки не найдены</string>
+    <string name="uw_results">Страница %1$d</string>
+    <string name="uw_duration">%1$.1f с</string>
+    <string name="uw_listen">Прослушать «%1$s»</string>
+    <string name="uw_add_sound">Добавить «%1$s»</string>
+    <string name="uw_add">В саундпад</string>
+    <string name="uw_next">Дальше</string>
+    <string name="uw_loud">Громкий</string>
+    <string name="uw_explicit">18+</string>
+    <string name="uw_long">Дольше %1$d с</string>
+    <string name="uw_pages">Страница %1$d из %2$d</string>
+    <string name="uw_languages">Языки звуков</string>
+    <string name="uw_all_languages">Все языки</string>
+    <string name="uw_selected_languages">Языки · %1$s</string>
+    <string name="uw_all">Все</string>
+    <string name="uw_apply">Применить</string>
+    <string-array name="uw_language_names">
+        <item>Английский</item>
+        <item>Немецкий</item>
+        <item>Русский</item>
+        <item>Французский</item>
+        <item>Испанский</item>
+        <item>Польский</item>
+        <item>Турецкий</item>
+        <item>Китайский</item>
+        <item>Японский</item>
+        <item>Корейский</item>
+        <item>Португальский</item>
+        <item>Итальянский</item>
+        <item>Украинский</item>
+        <item>Звуковые эффекты (SFX)</item>
+        <item>Другие</item>
+    </string-array>
 </resources>

@@ -65,6 +65,7 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.about_github).setOnClickListener(v -> openUrl(GITHUB_URL));
         findViewById(R.id.check_updates).setOnClickListener(v -> checkUpdates());
 
+        findViewById(R.id.uw_settings).setOnClickListener(v -> UwupadAccess.show(this));
         findViewById(R.id.open_backup).setOnClickListener(v ->
             startActivity(new Intent(this, ToolsActivity.class)));
         findViewById(R.id.open_diagnostics).setOnClickListener(v ->
@@ -413,16 +414,13 @@ public class SettingsActivity extends AppCompatActivity {
                 connection.setRequestProperty("Accept", "application/vnd.github+json");
                 connection.setRequestProperty("User-Agent", "DialerPatch");
                 int code = connection.getResponseCode();
-                InputStream stream = code >= 200 && code < 300
-                    ? connection.getInputStream() : connection.getErrorStream();
-                String body = readAll(stream);
                 if (code < 200 || code >= 300) {
                     throw new IOException("HTTP " + code);
                 }
-                JSONObject json = new JSONObject(body);
+                JSONObject json = new JSONObject(readAll(connection.getInputStream()));
                 tag = json.optString("tag_name", "").trim();
                 String html = json.optString("html_url", "").trim();
-                if (!html.isEmpty()) {
+                if (html.startsWith(GITHUB_URL + "/releases/tag/")) {
                     releaseUrl = html;
                 }
                 if (!ReleaseVersion.valid(tag)) {
@@ -443,10 +441,7 @@ public class SettingsActivity extends AppCompatActivity {
             final String foundUrl = releaseUrl;
             final String failure = error;
             runOnUiThread(() -> {
-                if (!live()) {
-                    android.util.Log.d("DialerPatchApp", "late update result ignored");
-                    return;
-                }
+                if (!live()) return;
                 checkingUpdates = false;
                 button.setEnabled(true);
                 button.setText(R.string.check_for_updates);
@@ -467,9 +462,10 @@ public class SettingsActivity extends AppCompatActivity {
         }
         StringBuilder out = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                out.append(line).append('\n');
+            char[] chunk = new char[4096];
+            for (int n; (n = reader.read(chunk)) != -1;) {
+                if (out.length() + n > 1024 * 1024) throw new IOException("Response too large");
+                out.append(chunk, 0, n);
             }
         }
         return out.toString();

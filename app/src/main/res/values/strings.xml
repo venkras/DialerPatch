@@ -74,7 +74,6 @@
     <string name="move_up">Move up</string>
     <string name="new_version">Version %1$s is available.</string>
     <string name="newest_first">Newest first</string>
-    <string name="no_active_call">No active call</string>
     <string name="no_su">su not found</string>
     <string name="no_tag">Missing release version</string>
     <string name="no_updates">No updates</string>
@@ -101,7 +100,6 @@
     <string name="seek_hint">Pause and seek require PCM16 WAV</string>
     <string name="seekable">Seekable</string>
     <string name="send_hint">Tap a sound to send it to the call</string>
-    <string name="send_to_call">Send to call</string>
     <string name="settings">Settings</string>
     <string name="show_player">Show player</string>
     <string name="sort">Sort</string>
@@ -140,7 +138,6 @@
     <string name="category_exists">This category already exists</string>
     <string name="category_none">Uncategorized</string>
     <string name="category_remove">Delete category “%1$s”? The sounds will stay in your library.</string>
-    <string name="category_manage">Choose a category to rename or delete.</string>
     <string name="category_intro">Create a category, then press and hold a sound to move it.</string>
     <string name="category_done">Sounds moved: %1$d</string>
     <string name="category_save">Save</string>
@@ -209,4 +206,64 @@
     <string name="settings_local_active">Settings · Saved in local storage</string>
     <string name="settings_local_failed">Settings · Local save failed. Check free space and save a ZIP backup.</string>
     <string name="command_rejected">The dialer could not carry out the soundpad command.</string>
+    <string name="uw_name">UwUpad</string>
+    <string name="uw_intro">To search, go to Settings → UwUpad API key and add your key.</string>
+    <string name="uw_settings">UwUpad API key</string>
+    <string name="uw_token">Personal API key</string>
+    <string name="uw_open">Open 0pad</string>
+    <string name="uw_connect">Connect UwUpad</string>
+    <string name="uw_replace">Manage UwUpad key</string>
+    <string name="uw_instructions">Sign in at v0.uwupad.me, open My Account → Developer API, enter a key name and select Create Key. Paste it below. The key is encrypted on this device and excluded from backups. Searches are sent to UwUpad.</string>
+    <string name="uw_verify">Save</string>
+    <string name="uw_remove">Remove</string>
+    <string name="uw_saved">UwUpad connected</string>
+    <string name="uw_removed">Key removed from this device</string>
+    <string name="uw_working">Please wait…</string>
+    <string name="uw_invalid">Access denied. Check your API key and account permissions.</string>
+    <string name="uw_limit">UwUpad request limit reached. Try again later.</string>
+    <string name="uw_size">The response exceeds the size limit. Audio files are limited to 12 MB.</string>
+    <string name="uw_network">Could not retrieve data from UwUpad. Check your connection or try again later.</string>
+    <string name="uw_storage">Cannot access the encrypted key. Try removing it and adding it again.</string>
+    <string name="uw_decode">Could not decode this effect within the size and duration limits.</string>
+    <string name="uw_category_lost">This category no longer exists. Choose another.</string>
+    <string name="uw_added">Added to soundpad</string>
+    <string name="uw_copy">%1$s (%2$d)</string>
+    <string name="uw_search">Search sounds</string>
+    <string name="uw_popular">Popular</string>
+    <string name="uw_new">New</string>
+    <string name="uw_find">Search</string>
+    <string name="uw_hint">Leave the search field empty to browse the catalog.</string>
+    <string name="uw_empty">No sounds found</string>
+    <string name="uw_results">Page %1$d</string>
+    <string name="uw_duration">%1$.1f s</string>
+    <string name="uw_listen">Preview %1$s</string>
+    <string name="uw_add_sound">Add “%1$s”</string>
+    <string name="uw_add">Add to soundpad</string>
+    <string name="uw_next">Next</string>
+    <string name="uw_loud">Loud</string>
+    <string name="uw_explicit">Explicit</string>
+    <string name="uw_long">Over %1$d s</string>
+    <string name="uw_pages">Page %1$d of %2$d</string>
+    <string name="uw_languages">Sound languages</string>
+    <string name="uw_all_languages">All languages</string>
+    <string name="uw_selected_languages">Languages · %1$s</string>
+    <string name="uw_all">All</string>
+    <string name="uw_apply">Apply</string>
+    <string-array name="uw_language_names">
+        <item>English</item>
+        <item>German</item>
+        <item>Russian</item>
+        <item>French</item>
+        <item>Spanish</item>
+        <item>Polish</item>
+        <item>Turkish</item>
+        <item>Chinese</item>
+        <item>Japanese</item>
+        <item>Korean</item>
+        <item>Portuguese</item>
+        <item>Italian</item>
+        <item>Ukrainian</item>
+        <item>Sound effects (SFX)</item>
+        <item>Other</item>
+    </string-array>
 </resources>
