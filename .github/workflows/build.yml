@@ -42,6 +42,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
+      - name: Verify release DexKit ELF alignment
+        if: env.HAS_KEYSTORE == 'true'
+        run: bash tests/check-native.sh app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
         if: env.HAS_KEYSTORE == 'true'
         with:
@@ -51,6 +54,9 @@ jobs:
       - name: Build debug APK
         if: env.HAS_KEYSTORE != 'true'
         run: gradle assembleDebug --stacktrace
+      - name: Verify debug DexKit ELF alignment
+        if: env.HAS_KEYSTORE != 'true'
+        run: bash tests/check-native.sh app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         if: env.HAS_KEYSTORE != 'true'
         with:

@@ -67,6 +67,8 @@ End the call before restoring a ZIP. Restore replaces the library and settings. 
 
 If rollback is pending, keep the app installed, keep its data and the original ZIP, check storage and root access, then reopen DialerPatch. **Retry** resumes rollback. If it still fails, copy the report from **Diagnostics**. The restore stage and error code help identify the failing operation without sending file names. A working root check alone cannot confirm that file replacement succeeded.
 
+If Diagnostics says Android has not confirmed the settings write, keep the app data. DialerPatch retains a local settings snapshot. After a full restart it checks whether the restore ID was saved. If the ID is present, your later settings are kept. Otherwise it retries the settings write. This retry leaves the audio files alone.
+
 ## Call recording
 
 The module can unlock the Dialer's built-in call recording in countries where it is disabled. Recording and announcement behavior can vary with the Phone build, firmware and language. Hook registration alone does not confirm the behavior of a live call.
@@ -77,6 +79,7 @@ Recording laws differ between countries, and many require the consent of the oth
 
 | Dialer version | ROM | Android |
 |---|---|---|
+| 250.0.1037633866-pixel | Redmi 9, LineageOS (3.0 RC3 backup restore and hook registration) | 17 |
 | 251.0.1043207106-publicbeta | OxygenOS 16, OnePlus 13 (3.0 testing) | 16 |
 | 241.0.991235506-publicbeta | OxygenOS 16 | 16 |
 | 240.0.986973448-pixel | PixelOS | 13 |
