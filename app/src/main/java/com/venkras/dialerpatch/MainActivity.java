@@ -34,6 +34,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.slider.Slider;
@@ -53,12 +54,10 @@ import java.nio.file.StandardCopyOption;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -69,7 +68,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String CMD_PLAY_PREFIX = "__play__:";
     private static final int REQ_PICK = 1000;
 
-    private static final String[] KEYS = {"applause", "party_popper", "sad", "cry_laugh", "poop", "drumroll"};
+    private static final String[] KEYS = LibraryArchive.EMOJI;
     private static final String[] ICONS = {
         "\uD83D\uDC4F", "\uD83C\uDF89", "\uD83D\uDE22", "\uD83D\uDE02", "\uD83D\uDCA9", "\uD83E\uDD41"
     };
@@ -78,10 +77,9 @@ public class MainActivity extends AppCompatActivity {
         R.string.poop, R.string.drumroll
     };
 
-    private static final ExecutorService FILE_WRITES = Executors.newSingleThreadExecutor();
-    private static final ExecutorService COMMAND_WRITES = Executors.newSingleThreadExecutor();
-    private static final Object COMMAND_LOCK = new Object();
-    private static final java.util.ArrayDeque<PendingCommand> WAITING = new java.util.ArrayDeque<>();
+    static final ExecutorService FILE_WRITES = Executors.newSingleThreadExecutor();
+    private static final PadCommandQueue COMMANDS = new PadCommandQueue(Executors.newSingleThreadExecutor());
+    private static final String FAVORITE_PREFIX = "pad_favorite_";
     private boolean resumed;
     private boolean dragging;
     private boolean orderChanged;
@@ -92,26 +90,22 @@ public class MainActivity extends AppCompatActivity {
     private Object pollToken = new Object();
     private final RemoteState confirmed = new RemoteState();
     private boolean previewOnly() { return padPlayer != null && !mirrored; }
-    private String checkedTrack;
-    private boolean trimmable;
-
     private boolean canTrimRemote() {
-        if (!remote.name.startsWith("pad_") || remote.dur <= 0) return false;
-        if (!remote.name.equals(checkedTrack)) {
-            checkedTrack = remote.name;
-            trimmable = WavFile.read(new File(padDir(), checkedTrack.substring(4))) != null;
-        }
-        return trimmable;
+        return remote.name.startsWith("pad_") && remote.dur > 0 && catalog != null
+            && catalog.seekable(remote.name.substring(4));
     }
     private boolean uiLive() { return !isFinishing() && !isDestroyed(); }
 
     private SharedPreferences prefs;
     private MediaPlayer player;
     private int playingIdx = -1;
+    private boolean emojiPrepared;
+    private int emojiGeneration;
     private final MaterialButton[] playButtons = new MaterialButton[KEYS.length];
     private LinearLayout list;
 
     private static final int REQ_PAD = 2000;
+    private static final int REQ_CLIP = 2001;
     private static final String KEY_PAD_SORT = "pad_sort";
     private static final String KEY_PAD_ORDER = "pad_order";
     private static final String SORT_MANUAL = "manual";
@@ -127,11 +121,19 @@ public class MainActivity extends AppCompatActivity {
     private TextView padEmpty;
     private final List<String> padShown = new ArrayList<>();
     private final List<String> padAll = new ArrayList<>();
-    private final Map<String, Long> padDurations = new HashMap<>();
+    private static final ExecutorService CATALOG_WORKER = Executors.newSingleThreadExecutor();
+    private java.util.concurrent.Future<?> catalogTask;
+    private int catalogGeneration;
+    private PadCatalog catalog;
+    private LinearLayoutManager padLayout;
+    private android.os.Parcelable pendingScroll;
+    private List<String> manual = new ArrayList<>();
+    private boolean scanAfterDrag;
     private String padSortMode = SORT_MANUAL;
     private ItemTouchHelper padTouchHelper;
     private RecyclerView.Adapter<PadHolder> padAdapter;
     private MediaPlayer padPlayer;
+    private boolean padPrepared;
     private String padCurrent;
     private View padPlayerView;
     private Slider padSeek;
@@ -156,8 +158,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private ChipGroup filters;
-    private final Map<String, Boolean> seekableFiles = new HashMap<>();
+    private PadCategories categories;
+    private String categoryFilter;
+    private MaterialButton categoryAction;
     private boolean seekableOnly;
+    private boolean favoritesOnly;
     private String gestureTrack;
     private long gestureDuration;
     private boolean touchCancelled;
@@ -167,11 +172,12 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton padToggle;
     private MaterialButton padStop;
     private boolean padSeeking = false;
-    private boolean stateReading = false;
+    private static final ExecutorService STATE_READS = Executors.newSingleThreadExecutor();
+    private java.util.concurrent.Future<?> stateRead;
+    private int readGeneration;
     private boolean remotePanelHidden = false;
     private long padCommandHoldUntil;
     private long lastRemotePoll;
-    private volatile String workingSu;
     private final RemoteState remote = new RemoteState();
     private final Handler padHandler = new Handler(Looper.getMainLooper());
     private String appearanceSignature;
@@ -184,7 +190,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        syncInterruptMode();
+        FILE_WRITES.execute(() -> {
+            if (LibraryBackup.recover(this)) syncInterruptMode();
+            else runOnUiThread(() -> {
+                if (uiLive()) showError(getString(R.string.restore_recovery));
+            });
+        });
         Appearance.applyNightMode(prefs);
         super.onCreate(savedInstanceState);
         Appearance.applyBeforeContent(this, prefs);
@@ -206,6 +217,7 @@ public class MainActivity extends AppCompatActivity {
         toolbar = findViewById(R.id.toolbar);
         toolbar.setNavigationOnClickListener(v -> exitSelection());
         findViewById(R.id.selection_sort).setOnClickListener(v -> showSortMenu());
+        addAction(R.id.pad_edit, R.drawable.ic_cut, getString(R.string.clip_editor));
         addAction(R.id.pad_rename, R.drawable.ic_rename, getString(R.string.pad_rename));
         addAction(R.id.pad_delete, R.drawable.ic_delete, getString(R.string.delete_sound));
         addAction(R.id.pad_sort, R.drawable.ic_sort, getString(R.string.sort));
@@ -213,6 +225,11 @@ public class MainActivity extends AppCompatActivity {
         toolbar.setOnMenuItemClickListener(item -> {
             if (selecting) {
                 if (!edits.busy && !selected.isEmpty()) {
+                    if (item.getItemId() == R.id.pad_edit && selected.size() == 1) {
+                        String file = selected.iterator().next();
+                        startActivityForResult(new Intent(this, ClipActivity.class)
+                            .putExtra(ClipActivity.FILE, file).putExtra(ClipActivity.LABEL, padDisplayName(file)), REQ_CLIP);
+                    }
                     if (item.getItemId() == R.id.pad_delete) confirmDelete();
                     if (item.getItemId() == R.id.pad_rename && selected.size() == 1)
                         renameDialog(selected.iterator().next());
@@ -229,10 +246,17 @@ public class MainActivity extends AppCompatActivity {
             }
             return false;
         });
+        categories = new PadCategories(prefs);
+        if (savedInstanceState != null) {
+            String id = savedInstanceState.getString("category_filter");
+            if (categories.exists(id)) categoryFilter = id;
+        }
         setupPad();
         if (savedInstanceState != null) {
+            pendingScroll = savedInstanceState.getParcelable("pad_scroll");
             remotePanelHidden = savedInstanceState.getBoolean("hidden");
-            filters.check(savedInstanceState.getBoolean("seekable") ? R.id.filter_seek : R.id.filter_all);
+            filters.check(savedInstanceState.getBoolean("favorites") ? R.id.filter_favorites
+                : savedInstanceState.getBoolean("seekable") ? R.id.filter_seek : R.id.filter_all);
             padSearch.setText(savedInstanceState.getString("query", ""));
             tabs.selectTab(tabs.getTabAt(savedInstanceState.getInt("page", 0)));
         }
@@ -270,8 +294,10 @@ public class MainActivity extends AppCompatActivity {
         out.putInt("page", tabs.getSelectedTabPosition());
         out.putBoolean("hidden", remotePanelHidden);
         out.putBoolean("seekable", seekableOnly);
+        out.putBoolean("favorites", favoritesOnly);
+        out.putString("category_filter", categoryFilter);
         out.putString("query", padSearch.getText().toString());
-        // RecyclerView and ScrollView keep their own layout state by view ID.
+        out.putParcelable("pad_scroll", pendingScroll != null ? pendingScroll : padLayout.onSaveInstanceState());
         super.onSaveInstanceState(out);
     }
 
@@ -284,18 +310,24 @@ public class MainActivity extends AppCompatActivity {
             recreate();
             return;
         }
+        int beforeWrites = catalogGeneration;
         finishEdit(edits.result.getValue());
         padHandler.removeCallbacks(padTick);
         padHandler.post(padTick);
         FILE_WRITES.execute(() -> runOnUiThread(() -> {
-            if (resumed && uiLive()) render();
+            if (!resumed || !uiLive()) return;
+            render();
+            // The import/edit callback may already have scheduled the same scan.
+            if (catalogGeneration == beforeWrites) scanPad();
         }));
     }
 
     @Override
     protected void onPause() {
         resumed = false;
-        pollToken = new Object();
+        catalogGeneration++;
+        if (catalogTask != null) catalogTask.cancel(true);
+        resetRemote();
         stopPlayer();
         updatePlayButtons();
         padHandler.removeCallbacks(padTick);
@@ -370,6 +402,13 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CLIP) {
+            if (resultCode == RESULT_OK) {
+                exitSelection();
+                notifyUser(getString(R.string.clip_saved));
+            }
+            return;
+        }
         if (requestCode == REQ_PAD) {
             handlePadResult(resultCode, data);
             return;
@@ -472,54 +511,8 @@ public class MainActivity extends AppCompatActivity {
         return getString(R.string.audio);
     }
 
-    private static final class SuResult {
-        final String output;
-        final String error;
-
-        SuResult(String output, String error) {
-            this.output = output;
-            this.error = error;
-        }
-    }
-
-    private SuResult execSu(String cmd) {
-        String[] candidates = {
-            workingSu, "/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su",
-            "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su", "su"
-        };
-        if (android.os.Process.myUid() / 100000 != 0) {
-            return new SuResult("", getString(R.string.profile_error));
-        }
-        for (String c : new java.util.LinkedHashSet<>(java.util.Arrays.asList(candidates))) {
-            if (c == null) continue;
-            Process process;
-            try {
-                process = new ProcessBuilder(c, "-c", FileOperations.wrap(cmd))
-                    .redirectErrorStream(true).start();
-            } catch (java.io.IOException missing) {
-                continue;
-            } catch (SecurityException denied) {
-                return new SuResult("", getString(R.string.permission_denied));
-            }
-            try {
-                String output = FileOperations.output(process, 15000);
-                int code = process.exitValue();
-                if (code == FileOperations.CONTEXT_ERROR) return new SuResult("", getString(R.string.context_error));
-                if (code == 0) {
-                    workingSu = c;
-                    return new SuResult(output, null);
-                }
-                return new SuResult("", getString(R.string.su_exit, code));
-            } catch (Exception e) {
-                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                return new SuResult("", getString(R.string.su_error, e.getClass().getSimpleName()));
-            }
-        }
-        return new SuResult("", getString(R.string.no_su));
-    }
-
     private String runSuRead(String cmd) {
-        SuResult r = execSu(cmd);
+        RootExecutor.Result r = RootExecutor.run(this, cmd);
         return r.error == null ? r.output : null;
     }
 
@@ -549,9 +542,22 @@ public class MainActivity extends AppCompatActivity {
                 }
                 return true;
             });
-            player.prepare();
-            player.start();
+            player.setOnPreparedListener(mp -> {
+                if (mp != player || !resumed || !uiLive()) return;
+                try {
+                    mp.start();
+                    emojiPrepared = true;
+                    renderPadPlayer();
+                    padHandler.removeCallbacks(padTick);
+                    padHandler.post(padTick);
+                } catch (IllegalStateException error) {
+                    stopPlayer();
+                    updatePlayButtons();
+                    notifyUser(getString(R.string.play_failed));
+                }
+            });
             playingIdx = idx;
+            player.prepareAsync();
         } catch (Exception e) {
             stopPlayer();
             notifyUser(getString(R.string.play_failed));
@@ -560,6 +566,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopPlayer() {
+        emojiPrepared = false;
+        emojiGeneration++;
         if (player != null) {
             try {
                 player.release();
@@ -568,6 +576,50 @@ public class MainActivity extends AppCompatActivity {
             player = null;
         }
         playingIdx = -1;
+        if (emojiVisible() && padPlayerView != null) {
+            padSeeking = false;
+            padPlayerView.setVisibility(View.GONE);
+            updateToolbar();
+        }
+    }
+
+    private boolean emojiVisible() {
+        return emojiPage != null && emojiPage.getVisibility() == View.VISIBLE;
+    }
+
+    private void closeEmoji() {
+        stopPlayer();
+        updatePlayButtons();
+    }
+
+    private void controlEmoji(boolean reset) {
+        if (!emojiPrepared || player == null) return;
+        try {
+            if (player.isPlaying()) player.pause();
+            else if (!reset) player.start();
+            if (reset) player.seekTo(0);
+            renderPadPlayer();
+        } catch (IllegalStateException error) {
+            closeEmoji();
+        }
+    }
+
+    private void renderEmojiPlayer() {
+        if (!emojiPrepared || player == null || playingIdx < 0) {
+            padPlayerView.setVisibility(View.GONE);
+            return;
+        }
+        try {
+            int duration = Math.max(0, player.getDuration());
+            padTitle.setText(getString(NAMES[playingIdx]));
+            updateSlider(Math.max(0, player.getCurrentPosition()), duration, player.isPlaying());
+            padToggle.setEnabled(true);
+            padStop.setEnabled(true);
+            padSeek.setEnabled(duration > 0);
+            padPlayerView.setVisibility(View.VISIBLE);
+        } catch (IllegalStateException error) {
+            closeEmoji();
+        }
     }
 
     private void updatePlayButtons() {
@@ -583,12 +635,14 @@ public class MainActivity extends AppCompatActivity {
     private static class PadHolder extends RecyclerView.ViewHolder {
         final TextView name;
         final MaterialButton play;
+        final MaterialButton favorite;
         final ImageView drag;
 
         PadHolder(View v) {
             super(v);
             name = v.findViewById(R.id.pad_name);
             play = v.findViewById(R.id.pad_play);
+            favorite = v.findViewById(R.id.pad_favorite);
             drag = v.findViewById(R.id.pad_drag);
         }
     }
@@ -723,7 +777,7 @@ public class MainActivity extends AppCompatActivity {
             public void onBindViewHolder(PadHolder h, int position) {
                 final String file = padShown.get(position);
                 h.name.setText(padDisplayName(file));
-                boolean current = file.equals(padCurrent) && isPadPlaying();
+                boolean current = file.equals(padCurrent) && (!padPrepared || isPadPlaying());
                 h.play.setIconResource(current ? R.drawable.ic_stop : R.drawable.ic_play);
                 boolean marked = selected.contains(file);
                 boolean locked = selecting || edits.busy;
@@ -736,7 +790,7 @@ public class MainActivity extends AppCompatActivity {
                 card.setSelected(marked);
                 card.setContentDescription(getString(selecting
                     ? (marked ? R.string.selection_deselect : R.string.selection_select)
-                    : R.string.selection_send, label));
+                    : remote.ready ? R.string.selection_send : R.string.selection_offline, label));
                 card.setOnLongClickListener(v -> {
                     if (!selecting && !edits.busy && !dragging) toggleSelection(file);
                     return true;
@@ -745,6 +799,22 @@ public class MainActivity extends AppCompatActivity {
                     if (edits.busy) return;
                     if (selecting) toggleSelection(file);
                     else sendPad(file);
+                });
+                boolean favorite = prefs.getBoolean(FAVORITE_PREFIX + file, false);
+                h.favorite.setIconResource(favorite ? R.drawable.ic_star : R.drawable.ic_star_outline);
+                h.favorite.setContentDescription(getString(favorite
+                    ? R.string.remove_favorite : R.string.add_favorite, label));
+                h.favorite.setEnabled(!locked);
+                h.favorite.setOnClickListener(v -> {
+                    if (selecting || edits.busy || dragging) return;
+                    String key = FAVORITE_PREFIX + file;
+                    if (prefs.getBoolean(key, false)) prefs.edit().remove(key).apply();
+                    else prefs.edit().putBoolean(key, true).apply();
+                    if (favoritesOnly) loadPad();
+                    else {
+                        int pos = h.getAdapterPosition();
+                        if (pos != RecyclerView.NO_POSITION) padAdapter.notifyItemChanged(pos);
+                    }
                 });
                 h.play.setEnabled(!locked);
                 h.play.setOnClickListener(v -> {
@@ -782,7 +852,10 @@ public class MainActivity extends AppCompatActivity {
                 return padShown.size();
             }
         };
-        rv.setLayoutManager(new LinearLayoutManager(this));
+        // The adapter is empty during Android's normal layout restoration.
+        rv.setSaveEnabled(false);
+        padLayout = new LinearLayoutManager(this);
+        rv.setLayoutManager(padLayout);
         rv.setAdapter(padAdapter);
         padTouchHelper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
@@ -838,7 +911,11 @@ public class MainActivity extends AppCompatActivity {
                 dragging = false;
                 if (orderChanged) saveManualOrderFromView();
                 orderChanged = false;
-                if (reloadAfterDrag) {
+                if (scanAfterDrag) {
+                    scanAfterDrag = false;
+                    reloadAfterDrag = false;
+                    recyclerView.post(MainActivity.this::scanPad);
+                } else if (reloadAfterDrag) {
                     reloadAfterDrag = false;
                     recyclerView.post(MainActivity.this::loadPad);
                 }
@@ -846,10 +923,14 @@ public class MainActivity extends AppCompatActivity {
         });
         padTouchHelper.attachToRecyclerView(rv);
 
+        categoryAction = findViewById(R.id.categories);
+        categoryAction.setOnClickListener(v -> showCategories());
+        rebuildCategories();
         filters = findViewById(R.id.filters);
         ((TextView) findViewById(R.id.filter_all)).setText(getString(R.string.filter_all));
         ((TextView) findViewById(R.id.filter_seek)).setText(getString(R.string.seekable));
         filters.setOnCheckedStateChangeListener((group, ids) -> {
+            favoritesOnly = ids.contains(R.id.filter_favorites);
             seekableOnly = ids.contains(R.id.filter_seek);
             loadPad();
         });
@@ -900,6 +981,10 @@ public class MainActivity extends AppCompatActivity {
         padPage.setVisibility(pos == 1 ? View.VISIBLE : View.GONE);
         if (pos != 1 && selecting) exitSelection();
         toolbar.getMenu().findItem(R.id.pad_sort).setVisible(pos == 1 && !selecting);
+        padSeeking = false;
+        findViewById(R.id.pad_close).setContentDescription(getString(
+            pos == 0 ? R.string.close_preview : R.string.hide_player));
+        if (pos == 0) resetRemote();
         if (pos == 1 && resumed) pollRemoteState();
         updateToolbar();
         closePreviewQuiet();
@@ -910,7 +995,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateToolbar() {
         boolean compact = getResources().getConfiguration().screenHeightDp < 420
-            && padPage.getVisibility() == View.VISIBLE && padPlayerView.getVisibility() == View.VISIBLE;
+            && padPlayerView.getVisibility() == View.VISIBLE;
         toolbar.setVisibility(!selecting && (keyboardVisible || compact) ? View.GONE : View.VISIBLE);
     }
 
@@ -925,7 +1010,6 @@ public class MainActivity extends AppCompatActivity {
         }
         ((TextInputLayout) findViewById(R.id.pad_search_layout)).setHint(getString(R.string.search_sounds));
         findViewById(R.id.pad_add).setContentDescription(getString(R.string.add_sounds));
-        loadPad();
     }
 
     private File padDir() {
@@ -934,45 +1018,99 @@ public class MainActivity extends AppCompatActivity {
         return d;
     }
 
+    private void scanPad() {
+        if (!resumed || !uiLive()) return;
+        if (dragging) {
+            scanAfterDrag = true;
+            return;
+        }
+        int generation = ++catalogGeneration;
+        if (catalogTask != null) catalogTask.cancel(true);
+        PadCatalog previous = catalog;
+        catalogTask = CATALOG_WORKER.submit(() -> {
+            try {
+                List<String> all;
+                synchronized (ORDER_LOCK) {
+                    File[] files = padDir().listFiles();
+                    if (files == null) throw new IllegalStateException("Catalog unavailable");
+                    all = padNames(files);
+                }
+                PadCatalog next = new PadCatalog(padDir(), all, this::padDisplayName, padCollator(), previous);
+                runOnUiThread(() -> {
+                    if (generation != catalogGeneration || !resumed || !uiLive() || edits.busy) return;
+                    if (dragging) {
+                        scanAfterDrag = true;
+                        return;
+                    }
+                    catalog = next;
+                    // Read the latest drag order only when the snapshot is accepted.
+                    manual = manualOrder(next.byName, true);
+                    saveManualOrder(manual);
+                    applyPadSort();
+                    if (pendingScroll != null) {
+                        if (!padShown.isEmpty()) padLayout.onRestoreInstanceState(pendingScroll);
+                        pendingScroll = null;
+                    }
+                    renderPadPlayer();
+                });
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException error) {
+                android.util.Log.w("DialerPatchApp", "Catalog: " + error.getClass().getSimpleName());
+                runOnUiThread(() -> {
+                    if (generation == catalogGeneration && resumed && uiLive()) {
+                        notifyUser(getString(R.string.catalog_error));
+                    }
+                });
+            }
+        });
+    }
+
+    private void applyPadSort() {
+        if (catalog == null) return;
+        padAll.clear();
+        switch (padSortMode) {
+            case SORT_NAME_ASC: padAll.addAll(catalog.byName); break;
+            case SORT_NAME_DESC:
+                padAll.addAll(catalog.byName);
+                Collections.reverse(padAll);
+                break;
+            case SORT_NEWEST: padAll.addAll(catalog.newest); break;
+            case SORT_OLDEST: padAll.addAll(catalog.oldest); break;
+            case SORT_DURATION: padAll.addAll(catalog.shortest); break;
+            default: padAll.addAll(manual);
+        }
+        loadPad();
+    }
+
     private void loadPad() {
+        if (catalog == null) return;
         if (dragging) {
             reloadAfterDrag = true;
             return;
         }
-        List<String> all;
-        List<String> manual;
-        synchronized (ORDER_LOCK) {
-            all = listPadFiles();
-            manual = manualOrder(all);
-        }
-        Set<String> existing = new HashSet<>(all);
-        padDurations.keySet().retainAll(existing);
-        seekableFiles.keySet().retainAll(existing);
-
-        List<String> sorted = sortedPadFiles(all, manual);
-        padAll.clear();
-        padAll.addAll(sorted);
-
         String q = padSearch.getText() == null ? ""
             : padSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
         padShown.clear();
-        for (String name : sorted) {
-            if (seekableOnly && !seekableFiles.computeIfAbsent(name,
-                    file -> WavFile.read(new File(padDir(), file)) != null)) continue;
-            if (q.isEmpty()
-                || padDisplayName(name).toLowerCase(Locale.ROOT).contains(q)) {
-                padShown.add(name);
-            }
+        for (String name : padAll) {
+            if (!categories.matches(name, categoryFilter)) continue;
+            if (favoritesOnly && !prefs.getBoolean(FAVORITE_PREFIX + name, false)) continue;
+            if (seekableOnly && !catalog.seekable(name)) continue;
+            if (catalog.matches(name, q)) padShown.add(name);
         }
         padAdapter.notifyDataSetChanged();
         padEmpty.setVisibility(padShown.isEmpty() ? View.VISIBLE : View.GONE);
-        padEmpty.setText(all.isEmpty()
+        padEmpty.setText(padAll.isEmpty()
             ? getString(R.string.first_sound)
+            : favoritesOnly && categoryFilter == null && q.isEmpty() ? getString(R.string.no_favorites)
             : getString(R.string.nothing_found));
     }
 
     private List<String> listPadFiles() {
-        File[] files = padDir().listFiles();
+        return padNames(padDir().listFiles());
+    }
+
+    private static List<String> padNames(File[] files) {
         List<String> all = new ArrayList<>();
         if (files != null) {
             for (File f : files) {
@@ -989,7 +1127,7 @@ public class MainActivity extends AppCompatActivity {
      * files are dropped, and files that appeared later are appended at the
      * end (sorted by name so the result is deterministic).
      */
-    private List<String> manualOrder(List<String> all) {
+    private List<String> manualOrder(List<String> all, boolean alphabetical) {
         Set<String> present = new HashSet<>(all);
         LinkedHashSet<String> order = new LinkedHashSet<>();
         try {
@@ -1009,13 +1147,12 @@ public class MainActivity extends AppCompatActivity {
                 missing.add(name);
             }
         }
-        Collator collator = padCollator();
-        Collections.sort(missing, (a, b) -> comparePadNames(collator, a, b));
+        if (!alphabetical && missing.size() > 1) {
+            Collator collator = padCollator();
+            missing.sort((a, b) -> comparePadNames(collator, a, b));
+        }
         order.addAll(missing);
-
-        List<String> result = new ArrayList<>(order);
-        saveManualOrder(result);
-        return result;
+        return new ArrayList<>(order);
     }
 
     private void saveManualOrder(List<String> order) {
@@ -1023,48 +1160,10 @@ public class MainActivity extends AppCompatActivity {
         for (String name : order) {
             array.put(name);
         }
-        prefs.edit().putString(KEY_PAD_ORDER, array.toString()).apply();
-    }
-
-    private List<String> sortedPadFiles(List<String> all, List<String> manual) {
-        if (SORT_MANUAL.equals(padSortMode)) {
-            return new ArrayList<>(manual);
+        String encoded = array.toString();
+        if (!encoded.equals(prefs.getString(KEY_PAD_ORDER, null))) {
+            prefs.edit().putString(KEY_PAD_ORDER, encoded).apply();
         }
-        List<String> list = new ArrayList<>(all);
-        Collator collator = padCollator();
-        switch (padSortMode) {
-            case SORT_NAME_ASC:
-                Collections.sort(list, (a, b) -> comparePadNames(collator, a, b));
-                break;
-            case SORT_NAME_DESC:
-                Collections.sort(list, (a, b) -> comparePadNames(collator, b, a));
-                break;
-            case SORT_NEWEST:
-                Collections.sort(list, (a, b) -> compareByModified(a, b, collator, true));
-                break;
-            case SORT_OLDEST:
-                Collections.sort(list, (a, b) -> compareByModified(a, b, collator, false));
-                break;
-            case SORT_DURATION:
-                Collections.sort(list, (a, b) -> {
-                    int result = Long.compare(durationOf(a), durationOf(b));
-                    return result != 0 ? result : comparePadNames(collator, a, b);
-                });
-                break;
-            default:
-                return new ArrayList<>(manual);
-        }
-        return list;
-    }
-
-    private int compareByModified(String a, String b, Collator collator, boolean newestFirst) {
-        long ta = new File(padDir(), a).lastModified();
-        long tb = new File(padDir(), b).lastModified();
-        int result = Long.compare(ta, tb);
-        if (newestFirst) {
-            result = -result;
-        }
-        return result != 0 ? result : comparePadNames(collator, a, b);
     }
 
     private int comparePadNames(Collator collator, String a, String b) {
@@ -1081,34 +1180,6 @@ public class MainActivity extends AppCompatActivity {
         Collator collator = Collator.getInstance(locale);
         collator.setStrength(Collator.SECONDARY);
         return collator;
-    }
-
-    private long durationOf(String name) {
-        Long cached = padDurations.get(name);
-        if (cached != null) {
-            return cached;
-        }
-        File file = new File(padDir(), name);
-        long ms = WavFile.durationMs(file);
-        if (ms <= 0) {
-            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-            try {
-                retriever.setDataSource(file.getAbsolutePath());
-                String value = retriever.extractMetadata(
-                    MediaMetadataRetriever.METADATA_KEY_DURATION);
-                if (value != null) {
-                    ms = Long.parseLong(value);
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                try {
-                    retriever.release();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        padDurations.put(name, ms);
-        return ms;
     }
 
     private void showSortMenu() {
@@ -1132,7 +1203,7 @@ public class MainActivity extends AppCompatActivity {
         }
         padSortMode = mode;
         prefs.edit().putString(KEY_PAD_SORT, mode).apply();
-        loadPad();
+        applyPadSort();
     }
 
     private void switchToManualForDrag() {
@@ -1154,6 +1225,7 @@ public class MainActivity extends AppCompatActivity {
         for (int index = 0; index < order.size(); index++) {
             if (visible.contains(order.get(index))) order.set(index, padShown.get(next++));
         }
+        manual = order;
         saveManualOrder(order);
         padAll.clear();
         padAll.addAll(order);
@@ -1186,7 +1258,7 @@ public class MainActivity extends AppCompatActivity {
         return text;
     }
 
-    private static String sanitizeName(String n) {
+    static String sanitizeName(String n) {
         String s = n.replaceAll("[^\\p{L}\\p{N}._-]", "_");
         while (s.contains("..")) {
             s = s.replace("..", ".");
@@ -1242,10 +1314,7 @@ public class MainActivity extends AppCompatActivity {
             int failures = failed;
             runOnUiThread(() -> {
                 if (!uiLive() || !resumed) return;
-                checkedTrack = null;
-                padDurations.clear();
-                seekableFiles.clear();
-                loadPad();
+                scanPad();
                 if (sync != null) showError(getString(R.string.sync_error, sync));
                 else if (failures > 0) showError(getString(R.string.import_error, failures));
             });
@@ -1307,18 +1376,18 @@ public class MainActivity extends AppCompatActivity {
         if (selecting) return;
         expireRemote();
         if (!remote.known || stateLost) {
-            notifyUser(getString(R.string.dialer_unavailable));
+            renderPadPlayer();
             pollRemoteState();
             return;
         }
         if (!remote.ready) {
-            notifyUser(getString(R.string.no_active_call));
+            pollRemoteState();
             return;
         }
         final String name = "pad_" + file;
         remotePanelHidden = false;
         markPadCommand();
-        if (WavFile.read(new File(padDir(), file)) == null) {
+        if (catalog == null || !catalog.seekable(file)) {
             notifyUser(getString(R.string.seek_hint));
         }
         if (prefs.getBoolean("pad_local", false)) {
@@ -1334,7 +1403,7 @@ public class MainActivity extends AppCompatActivity {
             remote.name = name;
             remote.pos = 0;
             remote.updated = System.currentTimeMillis();
-            remote.dur = durationOf(file);
+            remote.dur = catalog == null ? 0 : catalog.duration(file);
         }
         sendCommand(CMD_PLAY_PREFIX + name);
         renderPadPlayer();
@@ -1346,53 +1415,30 @@ public class MainActivity extends AppCompatActivity {
         lastRemotePoll = 0;
     }
 
-    private static final class PendingCommand {
-        final String text;
-        final String track;
-        final long queued = SystemClock.elapsedRealtime();
-
-        PendingCommand(String text, String track) {
-            this.text = text;
-            this.track = track;
-        }
-    }
-
     private void sendCommand(String command) {
         if (selecting) return;
-        PendingCommand item = new PendingCommand(command, remote.name);
+        long queued = SystemClock.elapsedRealtime();
         Object token = pollToken;
-        synchronized (COMMAND_LOCK) {
-            if ("__stop__".equals(command)) {
-                WAITING.clear(); // supersede queued plays and controls, never a later play
-            } else if (command.startsWith("__seek__:") && !WAITING.isEmpty()) {
-                PendingCommand tail = WAITING.getLast();
-                if (tail.text.startsWith("__seek__:") && item.track.equals(tail.track)) WAITING.removeLast();
-            }
-            WAITING.addLast(item);
-            COMMAND_WRITES.execute(() -> {
-                synchronized (COMMAND_LOCK) {
-                    if (!WAITING.remove(item)) return;
+        COMMANDS.submit(command, remote.name, () -> {
+            String cmd = FileOperations.directory()
+                + "n=0; while [ -e \"$D/cmd\" ]; do n=$((n+1)); [ $n -le 40 ] || exit 75; sleep 0.05; done; "
+                + FileOperations.publish(command, CUSTOM_DIR + "/cmd", true);
+            boolean stale = SystemClock.elapsedRealtime() - queued > 5000 && !"__stop__".equals(command);
+            String err = stale ? getString(R.string.command_expired) : runSu(cmd);
+            runOnUiThread(() -> {
+                if (!uiLive() || !resumed || token != pollToken) return;
+                if (err != null) {
+                    padCommandHoldUntil = 0;
+                    remote.copyFrom(confirmed);
+                    remotePanelHidden = false;
+                    if (mirrored) closePreviewQuiet();
+                    renderPadPlayer();
+                    showError(err);
                 }
-                String cmd = FileOperations.directory()
-                    + "n=0; while [ -e \"$D/cmd\" ]; do n=$((n+1)); [ $n -le 40 ] || exit 75; sleep 0.05; done; "
-                    + FileOperations.publish(item.text, CUSTOM_DIR + "/cmd", true);
-                boolean stale = SystemClock.elapsedRealtime() - item.queued > 5000 && !"__stop__".equals(item.text);
-                String err = stale ? getString(R.string.command_expired) : runSu(cmd);
-                runOnUiThread(() -> {
-                    if (!uiLive() || !resumed || token != pollToken) return;
-                    if (err != null) {
-                        padCommandHoldUntil = 0;
-                        remote.copyFrom(confirmed);
-                        remotePanelHidden = false;
-                        if (mirrored) closePreviewQuiet();
-                        renderPadPlayer();
-                        showError(err);
-                    }
-                    padHandler.removeCallbacks(padTick);
-                    padHandler.postDelayed(padTick, 200);
-                });
+                padHandler.removeCallbacks(padTick);
+                padHandler.postDelayed(padTick, 200);
             });
-        }
+        });
     }
 
     private void sendStop() {
@@ -1415,7 +1461,7 @@ public class MainActivity extends AppCompatActivity {
     private void sendPause() {
         if (selecting) return;
         markPadCommand();
-        if (mirrored && localMatchesRemote()) {
+        if (mirrored && padPrepared && localMatchesRemote()) {
             try {
                 if (padPlayer.isPlaying()) {
                     padPlayer.pause();
@@ -1436,7 +1482,7 @@ public class MainActivity extends AppCompatActivity {
     private void sendResume() {
         if (selecting) return;
         markPadCommand();
-        if (mirrored && localMatchesRemote()) {
+        if (mirrored && padPrepared && localMatchesRemote()) {
             try {
                 if (remote.known && remote.active) {
                     int ms = (int) remotePositionNow();
@@ -1460,7 +1506,7 @@ public class MainActivity extends AppCompatActivity {
     private void sendSeek(long ms) {
         if (selecting) return;
         markPadCommand();
-        if (mirrored && localMatchesRemote()) {
+        if (mirrored && padPrepared && localMatchesRemote()) {
             try {
                 padPlayer.seekTo(Math.max(0, ms), MediaPlayer.SEEK_PREVIOUS_SYNC);
             } catch (Exception ignored) {
@@ -1479,16 +1525,25 @@ public class MainActivity extends AppCompatActivity {
         edits.result.setValue(null);
         edits.busy = false;
         selected.removeAll(result.completed);
-        checkedTrack = null;
-        padDurations.clear();
-        seekableFiles.clear();
-        loadPad();
+        // Never allow a stale row to send or reorder an already removed file.
+        if (!result.completed.isEmpty()) {
+            pendingScroll = padLayout.onSaveInstanceState();
+            catalog = null;
+            padAll.clear();
+            padShown.clear();
+            padAdapter.notifyDataSetChanged();
+        }
+        scanPad();
         if (selected.isEmpty()) exitSelection();
         else updateSelection();
         if (!result.errors.isEmpty()) showError(android.text.TextUtils.join("\n", result.errors));
     }
 
     private void toggleSelection(String file) {
+        if (!selecting) {
+            com.google.android.material.appbar.AppBarLayout header = findViewById(R.id.pad_header);
+            header.setExpanded(true, true);
+        }
         selecting = true;
         if (!selected.add(file)) selected.remove(file);
         updateSelection();
@@ -1502,6 +1557,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateSelection() {
         selectionBack.setEnabled(selecting);
+        categoryAction.setText(selecting ? R.string.category_assign : R.string.categories);
+        categoryAction.setEnabled(!edits.busy && (!selecting || !selected.isEmpty()));
         toolbar.setTitleTextAppearance(this, selecting
             ? com.google.android.material.R.style.TextAppearance_Material3_TitleSmall
             : com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);
@@ -1513,6 +1570,8 @@ public class MainActivity extends AppCompatActivity {
         toolbar.setNavigationContentDescription(selecting ? getString(R.string.selection_close) : null);
         toolbar.getMenu().findItem(R.id.settings).setVisible(!selecting);
         toolbar.getMenu().findItem(R.id.pad_sort).setVisible(!selecting && padPage.getVisibility() == View.VISIBLE);
+        toolbar.getMenu().findItem(R.id.pad_edit).setVisible(selecting && selected.size() == 1)
+            .setEnabled(!edits.busy);
         toolbar.getMenu().findItem(R.id.pad_rename).setVisible(selecting && selected.size() == 1)
             .setEnabled(!edits.busy);
         toolbar.getMenu().findItem(R.id.pad_delete).setVisible(selecting && !selected.isEmpty())
@@ -1527,6 +1586,124 @@ public class MainActivity extends AppCompatActivity {
         renderPadPlayer();
         updateToolbar();
         refreshPadRows();
+    }
+
+    private void rebuildCategories() {
+        LinearLayout row = findViewById(R.id.category_chips);
+        row.removeAllViews();
+        List<String> ids = categories.ids(padCollator());
+        if (ids.isEmpty()) return;
+        ids.add(PadCategories.UNASSIGNED);
+        for (String id : ids) {
+            Chip chip = (Chip) getLayoutInflater().inflate(R.layout.item_category, row, false);
+            chip.setText(id.isEmpty() ? getString(R.string.category_none) : categories.title(id));
+            chip.setChecked(id.equals(categoryFilter));
+            chip.setOnClickListener(v -> {
+                categoryFilter = chip.isChecked() ? id : null;
+                for (int i = 0; i < row.getChildCount(); i++) {
+                    if (row.getChildAt(i) != chip) ((Chip) row.getChildAt(i)).setChecked(false);
+                }
+                loadPad();
+            });
+            row.addView(chip);
+            if (chip.isChecked()) {
+                chip.post(() -> {
+                    if (chip.getParent() == row && chip.isChecked()) {
+                        chip.requestRectangleOnScreen(new android.graphics.Rect(0, 0,
+                            chip.getWidth(), chip.getHeight()), true);
+                    }
+                });
+            }
+        }
+    }
+
+    private void showCategories() {
+        if (dragging || edits.busy) return;
+        boolean assign = selecting && !selected.isEmpty();
+        List<String> ids = categories.ids(padCollator());
+        if (assign) ids.add(PadCategories.UNASSIGNED);
+        String[] labels = new String[ids.size()];
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            labels[i] = id.isEmpty() ? getString(R.string.category_none) : categories.title(id);
+        }
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
+            .setTitle(assign ? R.string.category_choose : R.string.categories)
+            .setPositiveButton(R.string.category_new, (d, w) -> editCategory(null, assign))
+            .setNegativeButton(R.string.cancel, null);
+        if (ids.isEmpty()) dialog.setMessage(R.string.category_intro);
+        else dialog.setItems(labels, (d, i) -> {
+            String id = ids.get(i);
+            if (assign) assignCategory(id);
+            else manageCategory(id);
+        });
+        dialog.show();
+    }
+
+    private void assignCategory(String id) {
+        if (!selecting || selected.isEmpty() || edits.busy || !categories.exists(id)) return;
+        int count = selected.size();
+        categories.assign(selected, id);
+        exitSelection();
+        loadPad();
+        notifyUser(getString(R.string.category_done, count));
+    }
+
+    private void manageCategory(String id) {
+        new MaterialAlertDialogBuilder(this)
+            .setTitle(categories.title(id))
+            .setItems(new String[]{getString(R.string.pad_rename), getString(R.string.delete_sound)},
+                (d, which) -> {
+                    if (which == 0) editCategory(id, false);
+                    else new MaterialAlertDialogBuilder(this)
+                        .setMessage(getString(R.string.category_remove, categories.title(id)))
+                        .setPositiveButton(R.string.delete_sound, (dialog, button) -> {
+                            categories.delete(id);
+                            if (id.equals(categoryFilter) || categories.ids(padCollator()).isEmpty()) {
+                                categoryFilter = null;
+                            }
+                            rebuildCategories();
+                            loadPad();
+                        })
+                        .setNegativeButton(R.string.cancel, null).show();
+                })
+            .setNegativeButton(R.string.cancel, null).show();
+    }
+
+    private void editCategory(String id, boolean assign) {
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
+        TextInputLayout field = new TextInputLayout(builder.getContext());
+        field.setPadding(dp(24), dp(8), dp(24), 0);
+        field.setHint(getString(R.string.category_name));
+        EditText input = new com.google.android.material.textfield.TextInputEditText(builder.getContext());
+        input.setSingleLine(true);
+        input.setFilters(new android.text.InputFilter[]{ new android.text.InputFilter.LengthFilter(32) });
+        if (id != null) {
+            input.setText(categories.title(id));
+            input.selectAll();
+        }
+        field.addView(input);
+        androidx.appcompat.app.AlertDialog dialog = builder
+            .setTitle(id == null ? R.string.category_new : R.string.pad_rename)
+            .setView(field)
+            .setPositiveButton(R.string.category_save, null)
+            .setNegativeButton(R.string.cancel, null).show();
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = input.getText().toString().trim();
+            if (name.matches("[\\s\\p{Z}]*")) {
+                field.setError(getString(R.string.category_empty));
+                return;
+            }
+            String saved = name.equalsIgnoreCase(getString(R.string.category_none))
+                ? null : categories.save(id, name);
+            if (saved == null) {
+                field.setError(getString(R.string.category_exists));
+                return;
+            }
+            dialog.dismiss();
+            rebuildCategories();
+            if (assign) assignCategory(saved);
+        });
     }
 
     private void confirmDelete() {
@@ -1649,14 +1826,14 @@ public class MainActivity extends AppCompatActivity {
                 cmd = "if [ -e " + dest + " ] || [ -L " + dest
                     + " ]; then echo EXISTS; else " + cmd + "; fi";
             }
-            SuResult result = execSu(cmd);
+            RootExecutor.Result result = RootExecutor.run(this, cmd);
             if (result.error != null) return getString(R.string.pad_remote_error, result.error);
             if (move && "EXISTS".equals(result.output.trim())) return getString(R.string.pad_name_taken);
         }
 
         // Keep the original local name visible until the dialer operation has succeeded.
         synchronized (ORDER_LOCK) {
-            List<String> order = manualOrder(listPadFiles());
+            List<String> order = manualOrder(listPadFiles(), false);
             int index = order.indexOf(file);
             try {
                 if (index < 0) throw new IOException();
@@ -1666,13 +1843,17 @@ public class MainActivity extends AppCompatActivity {
                 index = -1;
             }
             if (index >= 0) {
-                SharedPreferences.Editor change = prefs.edit().remove("pad_label_" + file);
+                boolean favorite = prefs.getBoolean(FAVORITE_PREFIX + file, false);
+                SharedPreferences.Editor change = prefs.edit().remove("pad_label_" + file)
+                    .remove(FAVORITE_PREFIX + file);
                 if (rename) {
                     order.set(index, newName);
+                    if (favorite) change.putBoolean(FAVORITE_PREFIX + newName, true);
                     change.putString("pad_label_" + newName, label);
                 } else {
                     order.remove(index);
                 }
+                categories.onFileEdited(change, file, newName);
                 change.putString(KEY_PAD_ORDER, new JSONArray(order).toString()).apply();
                 return null;
             }
@@ -1686,7 +1867,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isPadPlaying() {
         try {
-            return padPlayer != null && padPlayer.isPlaying();
+            return padPrepared && padPlayer != null && padPlayer.isPlaying();
         } catch (Exception e) {
             return false;
         }
@@ -1698,52 +1879,71 @@ public class MainActivity extends AppCompatActivity {
             if (!resumed || !uiLive()) return;
             expireRemote();
             long now = SystemClock.elapsedRealtime();
+            long pollEvery = remote.active || now < padCommandHoldUntil ? 500
+                : remote.ready || !remote.known ? 1000 : 2000;
             if (padPage != null && padPage.getVisibility() == View.VISIBLE
-                && !stateReading && now - lastRemotePoll >= 500) {
-                lastRemotePoll = now;
+                    && now - lastRemotePoll >= pollEvery) {
                 pollRemoteState();
             }
             renderPadPlayer();
-            long delay = (isPadPlaying() || (remote.known && remote.active)) ? 250 : 1000;
+            long delay = emojiVisible() ? (emojiPrepared ? 200 : 1000)
+                : (isPadPlaying() || (remote.known && remote.active)) ? 250 : 1000;
             padHandler.postDelayed(this, delay);
         }
     };
 
     private void pollRemoteState() {
-        if (stateReading) {
-            return;
-        }
-        stateReading = true;
+        if (stateRead != null || !resumed || emojiVisible()) return;
+        lastRemotePoll = SystemClock.elapsedRealtime();
+        int generation = ++readGeneration;
         Object token = pollToken;
-        new Thread(() -> {
+        stateRead = STATE_READS.submit(() -> {
             String out = runSuRead("cat " + CUSTOM_DIR + "/state 2>/dev/null");
             final RemoteState parsed = RemoteState.parse(out);
             runOnUiThread(() -> {
-                stateReading = false;
+                if (generation != readGeneration) return;
+                stateRead = null;
                 if (!resumed || !uiLive() || token != pollToken) return;
                 if (parsed != null && fresh(parsed)) {
                     applyRemoteState(parsed);
-                } else {
+                } else if (confirmed.known) {
                     expireRemote();
+                } else {
+                    // No previous connection to lose on a new screen.
+                    renderPadPlayer();
                 }
             });
-        }).start();
+        });
     }
 
     private static boolean fresh(RemoteState state) {
         long age = System.currentTimeMillis() - state.updated;
-        return age >= -1000 && age <= (state.active ? 3000 : 12000);
+        return age >= -1000 && age <= (state.active || state.ready ? 3000 : 12000);
+    }
+
+    // A resumed screen must read the dialer again before enabling a send.
+    private void resetRemote() {
+        readGeneration++;
+        if (stateRead != null) stateRead.cancel(true);
+        stateRead = null;
+        pollToken = new Object();
+        lastRemotePoll = 0;
+        padCommandHoldUntil = 0;
+        confirmed.copyFrom(new RemoteState());
+        remote.copyFrom(confirmed);
+        stateLost = false;
     }
 
     private void expireRemote() {
         if (stateLost || !confirmed.known) return;
         if (fresh(confirmed) && SystemClock.elapsedRealtime() - lastStateElapsed <=
-                (confirmed.active ? 3000 : 12000)) return;
+                (confirmed.active || confirmed.ready ? 3000 : 12000)) return;
         stateLost = true;
-        remote.ready = false;
+        padCommandHoldUntil = 0;
+        remote.copyFrom(new RemoteState());
         if (mirrored) closePreviewQuiet();
-        if (resumed && padPage.getVisibility() == View.VISIBLE)
-            notifyUser(getString(R.string.dialer_unavailable));
+        // Keep a single live status. A Snackbar could outlast recovery.
+        renderPadPlayer();
         refreshPadRows();
     }
 
@@ -1755,9 +1955,13 @@ public class MainActivity extends AppCompatActivity {
         }
         stateLost = false;
         confirmed.copyFrom(state);
-        boolean wasDim = remote.known && !remote.ready;
+        boolean wasDim = !remote.ready;
         long now = SystemClock.elapsedRealtime();
-        if (now >= padCommandHoldUntil) {
+        if (!state.ready) {
+            padCommandHoldUntil = 0;
+            remote.copyFrom(state);
+            remote.active = remote.playing = remote.paused = false;
+        } else if (now >= padCommandHoldUntil) {
             remote.copyFrom(state);
         } else if (state.known) {
             // A command is in flight; keep the optimistic playback state but
@@ -1765,7 +1969,7 @@ public class MainActivity extends AppCompatActivity {
             remote.known = true;
             remote.ready = state.ready;
         }
-        boolean dim = remote.known && !remote.ready;
+        boolean dim = !remote.ready;
         syncLocalWithRemote();
         renderPadPlayer();
         if (wasDim != dim) {
@@ -1784,6 +1988,7 @@ public class MainActivity extends AppCompatActivity {
             refreshPadRows();
             return;
         }
+        if (!padPrepared) return;
         long rpos = remotePositionNow();
         try {
             if (remote.playing) {
@@ -1834,6 +2039,10 @@ public class MainActivity extends AppCompatActivity {
         if (padPlayerView == null) {
             return;
         }
+        if (emojiVisible()) {
+            renderEmojiPlayer();
+            return;
+        }
         TextView status = findViewById(R.id.call_status);
         String message = edits.busy ? getString(R.string.pad_working)
             : selecting ? getString(R.string.selection_hint)
@@ -1876,17 +2085,18 @@ public class MainActivity extends AppCompatActivity {
             padPlayerView.setVisibility(View.VISIBLE);
             int dur = 0;
             int pos = 0;
-            try {
-                dur = Math.max(0, padPlayer.getDuration());
-                pos = Math.max(0, padPlayer.getCurrentPosition());
-            } catch (Exception ignored) {
+            if (padPrepared) {
+                try {
+                    dur = Math.max(0, padPlayer.getDuration());
+                    pos = Math.max(0, padPlayer.getCurrentPosition());
+                } catch (IllegalStateException ignored) {}
             }
             if (dur > 0) {
                 pos = Math.min(pos, dur);
             }
             padTitle.setText(padDisplayName(padCurrent == null ? "" : padCurrent));
             updateSlider(pos, dur, isPadPlaying());
-            padToggle.setEnabled(true);
+            padToggle.setEnabled(padPrepared);
             padStop.setEnabled(true);
             padSeek.setEnabled(dur > 0);
             return;
@@ -1920,12 +2130,17 @@ public class MainActivity extends AppCompatActivity {
         padToggle = findViewById(R.id.pad_toggle);
         padStop = findViewById(R.id.pad_stop);
         padToggle.setIconResource(R.drawable.ic_play);
-        padToggle.setOnClickListener(v -> remoteToggle());
+        padToggle.setOnClickListener(v -> {
+            if (emojiVisible()) controlEmoji(false);
+            else remoteToggle();
+        });
         padStop.setOnClickListener(v -> {
-            if (previewOnly()) {
+            if (emojiVisible()) {
+                controlEmoji(true);
+            } else if (previewOnly()) {
                 closePreviewQuiet();
                 refreshPadRows();
-            } else sendStop();
+            } else if (remote.ready && remote.active) sendStop();
         });
         MaterialButton reopen = findViewById(R.id.pad_reopen);
         reopen.setText(getString(R.string.show_player));
@@ -1934,6 +2149,10 @@ public class MainActivity extends AppCompatActivity {
             renderPadPlayer();
         });
         findViewById(R.id.pad_close).setOnClickListener(v -> {
+            if (emojiVisible()) {
+                closeEmoji();
+                return;
+            }
             remotePanelHidden = true;
             padSeeking = false;
             renderPadPlayer();
@@ -1984,6 +2203,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String selectedTrack() {
+        if (emojiVisible()) return "emoji/" + emojiGeneration;
         if (previewOnly()) return "local/" + padCurrent;
         return remote.active ? remote.name + "/" + remote.start : null;
     }
@@ -1999,7 +2219,15 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void seekSelected(long progress) {
+        if (emojiVisible()) {
+            if (emojiPrepared && player != null) {
+                try { player.seekTo(progress, MediaPlayer.SEEK_CLOSEST); }
+                catch (IllegalStateException error) { closeEmoji(); }
+            }
+            return;
+        }
         if (previewOnly()) {
+            if (!padPrepared) return;
             try { padPlayer.seekTo(progress, MediaPlayer.SEEK_PREVIOUS_SYNC); } catch (IllegalStateException ignored) {}
         } else if (remote.active && remote.ready && canTrimRemote()) {
             sendSeek(progress);
@@ -2007,10 +2235,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private long currentPadDuration() {
+        if (emojiVisible()) {
+            try { return emojiPrepared && player != null ? Math.max(0, player.getDuration()) : 0; }
+            catch (IllegalStateException error) { return 0; }
+        }
         if (remote.known && remote.active && !previewOnly()) {
             return Math.max(0, remote.dur);
         }
-        if (padPlayer != null) {
+        if (padPrepared && padPlayer != null) {
             try {
                 return Math.max(0, padPlayer.getDuration());
             } catch (Exception ignored) {
@@ -2028,7 +2260,7 @@ public class MainActivity extends AppCompatActivity {
             }
             return;
         }
-        if (padPlayer != null) {
+        if (padPrepared && padPlayer != null) {
             try {
                 if (padPlayer.isPlaying()) {
                     padPlayer.pause();
@@ -2077,12 +2309,26 @@ public class MainActivity extends AppCompatActivity {
                 refreshPadRows();
             });
             mp.setDataSource(f.getAbsolutePath());
-            mp.prepare();
-            if (startMs > 0) {
-                mp.seekTo((int) startMs);
-            }
-            mp.start();
+            mp.setOnPreparedListener(m -> {
+                if (m != padPlayer || !resumed || !uiLive()) return;
+                padPrepared = true;
+                try {
+                    if (mirrored) {
+                        // Pause, seek or stop may have arrived while preparing.
+                        syncLocalWithRemote();
+                    } else {
+                        if (startMs > 0) m.seekTo((int) startMs);
+                        m.start();
+                    }
+                } catch (IllegalStateException error) {
+                    closePreviewQuiet();
+                    notifyUser(getString(R.string.play_failed));
+                }
+                renderPadPlayer();
+                refreshPadRows();
+            });
             padCurrent = file;
+            mp.prepareAsync();
             remotePanelHidden = false;
             renderPadPlayer();
             refreshPadRows();
@@ -2095,6 +2341,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void closePreviewQuiet() {
+        padPrepared = false;
         if (padPlayer != null) {
             try {
                 padPlayer.release();
@@ -2134,7 +2381,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String runSu(String cmd) {
-        return execSu(cmd).error;
+        return RootExecutor.run(this, cmd).error;
     }
 
     private void syncInterruptMode() {

@@ -47,6 +47,17 @@ final class Appearance {
         "#984061"  // pink
     };
 
+    private static final int[] PRESET_COLORS = new int[PRESET_HEX.length];
+    static {
+        for (int i = 0; i < PRESET_HEX.length; i++) {
+            PRESET_COLORS[i] = Color.parseColor(PRESET_HEX[i]);
+        }
+    }
+
+    static int presetColor(int index) {
+        return PRESET_COLORS[index];
+    }
+
     private static final int[] THEMES = {
         R.style.Accent0, R.style.Accent1, R.style.Accent2, R.style.Accent3,
         R.style.Accent4, R.style.Accent5, R.style.Accent6, R.style.Accent7
@@ -169,8 +180,11 @@ final class Appearance {
      */
     static int accentColor(SharedPreferences prefs) {
         String saved = prefs.getString(KEY_ACCENT, DEFAULT_ACCENT);
+        for (int i = 0; i < PRESET_HEX.length; i++) {
+            if (PRESET_HEX[i].equalsIgnoreCase(saved)) return PRESET_COLORS[i];
+        }
         Integer parsed = parseHex(saved);
-        int color = parsed == null ? Color.parseColor(DEFAULT_ACCENT) : parsed;
+        int color = parsed == null ? PRESET_COLORS[0] : parsed;
         String preset = nearestPreset(color);
         if (!preset.equalsIgnoreCase(saved)) {
             prefs.edit().putString(KEY_ACCENT, preset).apply();
@@ -191,11 +205,9 @@ final class Appearance {
         int b = color & 0xFF;
         String best = DEFAULT_ACCENT;
         long bestDistance = Long.MAX_VALUE;
-        for (String hex : presets()) {
-            Integer value = parseHex(hex);
-            if (value == null) {
-                continue;
-            }
+        for (int i = 0; i < PRESET_COLORS.length; i++) {
+            int value = PRESET_COLORS[i];
+            if (value == color) return PRESET_HEX[i];
             int pr = (value >> 16) & 0xFF;
             int pg = (value >> 8) & 0xFF;
             int pb = value & 0xFF;
@@ -204,7 +216,7 @@ final class Appearance {
                 + (long) (b - pb) * (b - pb);
             if (distance < bestDistance) {
                 bestDistance = distance;
-                best = hex;
+                best = PRESET_HEX[i];
             }
         }
         return best;

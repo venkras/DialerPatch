@@ -27,6 +27,7 @@ public class PixelFeatureHook {
                         }
                     }
                 });
+            HookReport.installed(HookReport.Target.PixelFeatureHook);
             XposedBridge.log("[PixelFeatureHook] hooked hasSystemFeature");
         } catch (Throwable t) {
             XposedBridge.log("[PixelFeatureHook] error: " + t);

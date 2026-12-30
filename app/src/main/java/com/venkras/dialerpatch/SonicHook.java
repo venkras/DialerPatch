@@ -7,34 +7,23 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.result.MethodData;
-
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class SonicHook {
 
-    private static final String PLAY_STRING = "playAudioForLocalOrRemoteInternal";
     private static final String KEY_PREFIX = "SONIC_KEY_";
     private static final String PATH_MARK = "datadownloadfile";
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
-        if (bridge == null) {
+    static void install(HookIndex index) {
+        if (index == null) {
             return;
         }
         Method target = null;
         try {
-            List<MethodData> found = bridge.findMethod(
-                FindMethod.create().matcher(
-                    MethodMatcher.create().usingStrings(PLAY_STRING)
-                )
-            );
+            List<Method> found = index.methods(HookIndex.Target.SONIC);
             XposedBridge.log("[SonicHook] methods found: " + found.size());
-            target = PlaybackUtils.unique(found, lpparam.classLoader, PlaybackUtils::callable);
+            target = PlaybackUtils.unique(found, PlaybackUtils::callable);
         } catch (Throwable t) {
             XposedBridge.log("[SonicHook] search error: " + t);
         }
@@ -103,5 +92,6 @@ public class SonicHook {
                 }
             }
         });
+        HookReport.installed(HookReport.Target.SonicHook);
     }
 }

@@ -4,6 +4,12 @@ Xposed module for Phone by Google (`com.google.android.dialer`). It enables Audi
 
 ## Features
 
+- **Soundpad** with batch import, categories, favorites, search, manual ordering and multi-selection. Preview tracks locally or send them during a call.
+- **Waveform editor** with zoom, adjustable start and end points, selection playback and export as a copy or replacement.
+- **Audio Emoji preview** with pause, resume and seeking on this phone.
+- **Backup and restore** for sounds, library organization and preferences. ZIP backups are unencrypted. Store them privately and make a fresh backup before replacing your library.
+- **Diagnostics** for root access, hook registration, the method cache and communication with Phone by Google.
+
 - **Enable Audio Emoji** when they are disabled by a server-side flag.
 - **Custom sounds**: replace any of the six Audio Emoji sounds with your own file from a settings screen in the module app.
 - **No button lock**: the Audio Emoji buttons are blocked only while the on-screen animation plays, not for an extra second after the sound.
@@ -12,7 +18,7 @@ Xposed module for Phone by Google (`com.google.android.dialer`). It enables Audi
 
 ## How it works
 
-The Dialer is obfuscated and class names change between versions, so the module finds the classes it needs at runtime with [DexKit](https://github.com/LuckyPray/DexKit) by searching for stable strings. If a class is not found exactly once, the hook does nothing and writes a line to the log.
+The Dialer is obfuscated and class names change between versions, so the module finds the classes it needs at runtime with [DexKit](https://github.com/LuckyPray/DexKit) by searching for stable strings. The module caches the results for subsequent launches. Check Diagnostics for individual hook status after an update.
 
 Audio Emoji sounds are sent in the caller's voice stream, so the other person hears them and does not need the module.
 
@@ -63,10 +69,11 @@ Recording laws differ between countries, and many require the consent of the oth
 
 | Dialer version | ROM | Android |
 |---|---|---|
+| 251.0.1043207106-publicbeta | OxygenOS 16, OnePlus 13 (3.0 testing) | 16 |
 | 241.0.991235506-publicbeta | OxygenOS 16 | 16 |
 | 240.0.986973448-pixel | PixelOS | 13 |
 
-Other versions are untested. If the Dialer updates and a hook stops working, the module searches for the classes again on the next launch.
+If the Dialer updates and a hook stops working, the module searches for the classes again on the next launch.
 
 ## Troubleshooting
 
@@ -86,11 +93,14 @@ If nothing shows up, make sure the module is enabled, the scope includes `com.go
 
 ## Building
 
+Use JDK 17, Gradle 8.4 and Android SDK 34.
+
 ```sh
-./gradlew assembleDebug
+bash tests/smoke.sh
+gradle assembleDebug
 ```
 
-The APK ends up in `app/build/outputs/apk/debug/`. GitHub Actions builds a signed release APK on every push; the signing key is stored in repository secrets.
+The APK ends up in `app/build/outputs/apk/debug/`. GitHub Actions builds a signed release APK when signing secrets are configured. Without them, it produces a debug APK. Debug and published APKs use different signing keys.
 
 ## Disclaimer
 

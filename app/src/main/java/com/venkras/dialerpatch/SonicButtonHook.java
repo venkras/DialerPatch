@@ -9,14 +9,8 @@ import java.util.List;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.result.MethodData;
-
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * Keeps the Audio Emoji button visible in a call when the dialer cannot yet tell
@@ -47,7 +41,6 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 final class SonicButtonHook {
 
     private static final String TAG = "[DialerPatch] SonicButton: ";
-    private static final String ANCHOR = "call is RTT call, not showing sonic";
 
     private static final int FUTURE_COUNT = 12;
     private static final int RTT = 0;
@@ -63,16 +56,17 @@ final class SonicButtonHook {
     private static final int SETTING_ON = 10;
     private static final int CALL_STATE = 11;
 
+    private static final AtomicBoolean REPORTED_PENDING = new AtomicBoolean();
     private static final AtomicBoolean WARNED = new AtomicBoolean();
 
     private SonicButtonHook() {
     }
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
-        if (bridge == null) {
+    static void install(HookIndex index) {
+        if (index == null) {
             return;
         }
-        Method call = findCallMethod(bridge, lpparam.classLoader);
+        Method call = findCallMethod(index);
         if (call == null) {
             return;
         }
@@ -82,21 +76,23 @@ final class SonicButtonHook {
                 try {
                     if (!param.hasThrowable() && shouldForceTrue(param.thisObject, param.getResult())) {
                         param.setResult(Boolean.TRUE);
-                        XposedBridge.log(TAG + "business lookup still pending, showing button");
+                        if (REPORTED_PENDING.compareAndSet(false, true)) {
+                            XposedBridge.log(TAG + "business lookup still pending, showing button");
+                        }
                     }
                 } catch (Throwable t) {
                     warnOnce("unexpected error: " + t);
                 }
             }
         });
+        HookReport.installed(HookReport.Target.SonicButtonHook);
         XposedBridge.log(TAG + "hooked " + call);
     }
 
-    private static Method findCallMethod(DexKitBridge bridge, ClassLoader classLoader) {
+    private static Method findCallMethod(HookIndex index) {
         try {
-            List<MethodData> found = bridge.findMethod(
-                FindMethod.create().matcher(MethodMatcher.create().usingStrings(ANCHOR)));
-            Method method = PlaybackUtils.unique(found, classLoader, PlaybackUtils::callable);
+            List<Method> found = index.methods(HookIndex.Target.BUTTON);
+            Method method = PlaybackUtils.unique(found, PlaybackUtils::callable);
             if (method == null) XposedBridge.log(TAG + "no unique Callable, matches=" + found.size());
             return method;
         } catch (Throwable t) {

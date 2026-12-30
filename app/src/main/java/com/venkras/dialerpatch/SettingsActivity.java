@@ -31,10 +31,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class SettingsActivity extends AppCompatActivity {
 
@@ -46,7 +42,6 @@ public class SettingsActivity extends AppCompatActivity {
     private boolean initializing = true;
     private boolean checkingUpdates;
     private boolean suppressSwitch;
-    private volatile String workingSu;
     private String appearanceSignature;
 
     @Override
@@ -69,6 +64,11 @@ public class SettingsActivity extends AppCompatActivity {
         toolbar.setNavigationContentDescription(getString(R.string.back));
         findViewById(R.id.about_github).setOnClickListener(v -> openUrl(GITHUB_URL));
         findViewById(R.id.check_updates).setOnClickListener(v -> checkUpdates());
+
+        findViewById(R.id.open_backup).setOnClickListener(v ->
+            startActivity(new Intent(this, ToolsActivity.class)));
+        findViewById(R.id.open_diagnostics).setOnClickListener(v ->
+            startActivity(new Intent(this, ToolsActivity.class).putExtra(ToolsActivity.DIAGNOSTICS, true)));
 
         setupLanguage();
         setupAppearance();
@@ -195,12 +195,12 @@ public class SettingsActivity extends AppCompatActivity {
             lp.setMargins(dp(3), dp(3), dp(3), dp(3));
             lp.setGravity(Gravity.CENTER);
             swatch.setLayoutParams(lp);
-            swatch.setContentDescription(names[index++]);
+            swatch.setContentDescription(names[index]);
             swatch.setFocusable(true);
             boolean isSelected = hex.equalsIgnoreCase(selected);
             GradientDrawable shape = new GradientDrawable();
             shape.setShape(GradientDrawable.OVAL);
-            shape.setColor(Color.parseColor(hex));
+            shape.setColor(Appearance.presetColor(index++));
             shape.setStroke(dp(isSelected ? 3 : 1), isSelected ? onSurface : outline);
             swatch.setBackground(shape);
             swatch.setSelected(isSelected);
@@ -380,54 +380,8 @@ public class SettingsActivity extends AppCompatActivity {
         return !isFinishing() && !isDestroyed();
     }
 
-    private static final class SuResult {
-        final String output;
-        final String error;
-
-        SuResult(String output, String error) {
-            this.output = output;
-            this.error = error;
-        }
-    }
-
-    private SuResult execSu(String cmd) {
-        String[] candidates = {
-            workingSu, "/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su",
-            "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su", "su"
-        };
-        if (android.os.Process.myUid() / 100000 != 0) {
-            return new SuResult("", getString(R.string.profile_error));
-        }
-        for (String c : new java.util.LinkedHashSet<>(java.util.Arrays.asList(candidates))) {
-            if (c == null) continue;
-            Process process;
-            try {
-                process = new ProcessBuilder(c, "-c", FileOperations.wrap(cmd))
-                    .redirectErrorStream(true).start();
-            } catch (java.io.IOException missing) {
-                continue;
-            } catch (SecurityException denied) {
-                return new SuResult("", getString(R.string.permission_denied));
-            }
-            try {
-                String output = FileOperations.output(process, 15000);
-                int code = process.exitValue();
-                if (code == FileOperations.CONTEXT_ERROR) return new SuResult("", getString(R.string.context_error));
-                if (code == 0) {
-                    workingSu = c;
-                    return new SuResult(output, null);
-                }
-                return new SuResult("", getString(R.string.su_exit, code));
-            } catch (Exception e) {
-                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                return new SuResult("", getString(R.string.su_error, e.getClass().getSimpleName()));
-            }
-        }
-        return new SuResult("", getString(R.string.no_su));
-    }
-
     private String runSu(String cmd) {
-        return execSu(cmd).error;
+        return RootExecutor.run(this, cmd).error;
     }
 
     private void showError(String err) {
@@ -471,7 +425,7 @@ public class SettingsActivity extends AppCompatActivity {
                 if (!html.isEmpty()) {
                     releaseUrl = html;
                 }
-                if (tag.isEmpty()) {
+                if (!ReleaseVersion.valid(tag)) {
                     throw new IOException(getString(R.string.no_tag));
                 }
             } catch (Exception e) {
@@ -499,7 +453,7 @@ public class SettingsActivity extends AppCompatActivity {
                 check.setText(getString(R.string.check_for_updates));
                 if (failure != null) {
                     showUpdateError(failure);
-                } else if (compareVersions(foundTag, versionName()) > 0) {
+                } else if (ReleaseVersion.compare(foundTag, versionName()) > 0) {
                     showNewVersion(foundTag, foundUrl);
                 } else {
                     showLatestVersion(versionName());
@@ -556,44 +510,5 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * Compares the numeric parts of two version strings. Leading v/V is
-     * ignored, so "v2.2.2" is newer than "2.2.1".
-     */
-    static int compareVersions(String left, String right) {
-        int[] a = numericParts(left);
-        int[] b = numericParts(right);
-        int count = Math.max(a.length, b.length);
-        for (int i = 0; i < count; i++) {
-            int av = i < a.length ? a[i] : 0;
-            int bv = i < b.length ? b[i] : 0;
-            if (av != bv) {
-                return av < bv ? -1 : 1;
-            }
-        }
-        return 0;
-    }
 
-    private static int[] numericParts(String value) {
-        if (value == null) {
-            return new int[0];
-        }
-        String text = value.trim();
-        while (!text.isEmpty() && (text.charAt(0) == 'v' || text.charAt(0) == 'V')) {
-            text = text.substring(1).trim();
-        }
-        List<Integer> numbers = new ArrayList<>();
-        Matcher matcher = Pattern.compile("\\d+").matcher(text);
-        while (matcher.find()) {
-            try {
-                numbers.add(Integer.parseInt(matcher.group()));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        int[] result = new int[numbers.size()];
-        for (int i = 0; i < result.length; i++) {
-            result[i] = numbers.get(i);
-        }
-        return result;
-    }
 }

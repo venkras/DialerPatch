@@ -7,19 +7,12 @@ import android.speech.tts.UtteranceProgressListener;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindClass;
-import org.luckypray.dexkit.query.matchers.ClassMatcher;
-import org.luckypray.dexkit.result.ClassData;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * Before call recording starts the Dialer synthesizes a disclosure with the default TTS engine
@@ -30,22 +23,17 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class TtsFallbackHook {
 
-    private static final String TTS_WRAPPER_ANCHOR = "com/android/dialer/audio/audioinjector/fileprovider/BaseTtsInstance";
     private static final String AUDIO_DIR = "/audioinjector/";
     private static final String UNSUPPORTED = "dialerpatch_tts_unsupported";
 
-    static void install(XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
-        if (bridge == null) {
+    static void install(HookIndex index) {
+        if (index == null) {
             return;
         }
         // The wrapper and its coroutine lambdas all reference the anchor string.
         final Set<String> wrapper = new HashSet<>();
         try {
-            List<ClassData> found = bridge.findClass(FindClass.create()
-                .matcher(ClassMatcher.create().usingStrings(TTS_WRAPPER_ANCHOR)));
-            for (ClassData c : found) {
-                wrapper.add(c.getName());
-            }
+            wrapper.addAll(index.classes(HookIndex.Target.TTS));
             if (wrapper.isEmpty()) {
                 XposedBridge.log("[TtsFallbackHook] TTS wrapper class not found");
                 return;
@@ -93,6 +81,7 @@ public class TtsFallbackHook {
                         param.setResult(TextToSpeech.SUCCESS);
                     }
                 });
+            HookReport.installed(HookReport.Target.TtsFallbackHook);
             XposedBridge.log("[TtsFallbackHook] hooked TTS for " + wrapper);
         } catch (Throwable t) {
             XposedBridge.log("[TtsFallbackHook] error: " + t);

@@ -22,6 +22,10 @@ final class WavConvert {
     }
 
     static void convertToWav(File input, File output) throws Exception {
+        convertToWav(input, output, false);
+    }
+
+    static void convertToWav(File input, File output, boolean editor) throws Exception {
         File pcm = File.createTempFile(".decode-", ".pcm", output.getParentFile());
         MediaExtractor extractor = null;
         MediaCodec codec = null;
@@ -57,6 +61,9 @@ final class WavConvert {
                     long progress = android.os.SystemClock.elapsedRealtime();
                     boolean warned = false;
                     while (!outputDone) {
+                        if (Thread.currentThread().isInterrupted()
+                                || (editor && android.os.SystemClock.elapsedRealtime() - progress > 15000))
+                            throw new java.io.InterruptedIOException();
                         if (!warned && android.os.SystemClock.elapsedRealtime() - progress > 5000) {
                             warned = true;
                             android.util.Log.w("DialerPatchApp", "decoder stalled");
@@ -143,6 +150,7 @@ final class WavConvert {
     private static void copyRaw(MediaExtractor extractor, RandomAccessFile out, int encoding) throws Exception {
         ByteBuffer buffer = ByteBuffer.allocateDirect(65536);
         while (true) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
             buffer.clear();
             int size = extractor.readSampleData(buffer, 0);
             if (size < 0) return;
@@ -206,6 +214,7 @@ final class WavConvert {
             byte[] buffer = new byte[65536];
             int n;
             while ((n = in.read(buffer)) > 0) {
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
                 out.write(buffer, 0, n);
             }
             out.flush();

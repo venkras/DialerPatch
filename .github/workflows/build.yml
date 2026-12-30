@@ -2,6 +2,13 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      publish_300:
+        description: 'Publish signed V3.0.0 after device testing'
+        type: boolean
+        default: false
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,6 +23,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.4'
+      - name: Test WAV, backups, command queue and versions
+        run: bash tests/smoke.sh
+      - name: Require release signing for publication
+        if: inputs.publish_300 && env.HAS_KEYSTORE != 'true'
+        run: exit 1
       - name: Decode keystore
         if: env.HAS_KEYSTORE == 'true'
         env:
@@ -44,3 +56,35 @@ jobs:
         with:
           name: DialerPatch-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_300
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: DialerPatch-release
+          path: dist
+      - name: Check package, version and V2.3.0 signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk=dist/app-release.apk
+          "$tools/apksigner" verify --print-certs "$apk" > cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 3011a3e0b7dee2bb24d305a2a5751523354c573e6f0c3c70e0b51225a4bff9bd' cert.txt
+          "$tools/aapt" dump badging "$apk" > package.txt
+          grep -F "package: name='com.venkras.dialerpatch' versionCode='12' versionName='3.0.0'" package.txt
+          mv "$apk" dist/DialerPatch-v3.0.0.apk
+      - name: Publish V3.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create V3.0.0 dist/DialerPatch-v3.0.0.apk \
+            --target "$GITHUB_SHA" --title "DialerPatch 3.0.0" --notes-file RELEASE-3.0.0.md

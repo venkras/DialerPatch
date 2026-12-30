@@ -96,6 +96,34 @@
                                 app:icon="@drawable/ic_sort" />
                         </LinearLayout>
 
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/categories"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="48dp"
+                                android:text="@string/categories"
+                                app:icon="@drawable/ic_folder" />
+                            <HorizontalScrollView
+                                android:id="@+id/category_scroll"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
+                                android:layout_height="wrap_content"
+                                android:scrollbars="none">
+                                <LinearLayout
+                                    android:id="@+id/category_chips"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal" />
+                            </HorizontalScrollView>
+                        </LinearLayout>
+
                         <com.google.android.material.chip.ChipGroup
                             android:id="@+id/filters"
                             android:layout_width="match_parent"
@@ -114,6 +142,12 @@
                                 style="@style/Widget.Material3.Chip.Filter"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content" />
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/filter_favorites"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/favorites" />
                         </com.google.android.material.chip.ChipGroup>
 
                         <TextView
@@ -166,68 +200,68 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_horizontal"
                 android:visibility="gone" />
-
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/pad_player"
-                style="@style/DialerCard"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginHorizontal="12dp"
-                android:layout_marginBottom="8dp"
-                android:visibility="gone">
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:paddingHorizontal="16dp"
-                    android:paddingVertical="8dp">
-                    <TextView
-                        android:id="@+id/pad_title"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textAppearance="?attr/textAppearanceTitleMedium"
-                        android:textColor="?attr/colorOnSurface" />
-                    <com.google.android.material.slider.Slider
-                        android:id="@+id/pad_seek"
-                        style="@style/Widget.Material3.Slider"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:valueFrom="0"
-                        android:valueTo="1"
-                        android:saveEnabled="false"
-                        app:labelBehavior="gone" />
-                    <TextView
-                        android:id="@+id/pad_time"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center"
-                        android:textAppearance="?attr/textAppearanceLabelLarge"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center"
-                        android:orientation="horizontal">
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/pad_toggle"
-                            style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            app:icon="@drawable/ic_play" />
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/pad_stop"
-                            style="@style/DialerAction"
-                            android:layout_marginHorizontal="16dp"
-                            app:icon="@drawable/ic_stop" />
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/pad_close"
-                            style="@style/DialerAction"
-                            app:icon="@drawable/ic_close" />
-                    </LinearLayout>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
     </FrameLayout>
+
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/pad_player"
+        style="@style/DialerCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginBottom="8dp"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="8dp">
+            <TextView
+                android:id="@+id/pad_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textAppearance="?attr/textAppearanceTitleMedium"
+                android:textColor="?attr/colorOnSurface" />
+            <com.google.android.material.slider.Slider
+                android:id="@+id/pad_seek"
+                style="@style/Widget.Material3.Slider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:saveEnabled="false"
+                app:labelBehavior="gone" />
+            <TextView
+                android:id="@+id/pad_time"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textAppearance="?attr/textAppearanceLabelLarge"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pad_toggle"
+                    style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    app:icon="@drawable/ic_play" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pad_stop"
+                    style="@style/DialerAction"
+                    android:layout_marginHorizontal="16dp"
+                    app:icon="@drawable/ic_stop" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pad_close"
+                    style="@style/DialerAction"
+                    app:icon="@drawable/ic_close" />
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
 </LinearLayout>

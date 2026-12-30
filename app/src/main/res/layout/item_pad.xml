@@ -39,6 +39,12 @@
             android:textColor="?attr/colorOnSurface" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/pad_favorite"
+            style="@style/DialerAction"
+            app:icon="@drawable/ic_star_outline"
+            app:iconTint="?attr/colorPrimary" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/pad_play"
             android:tag="icon"
             style="@style/DialerAction"

@@ -9,35 +9,26 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.result.MethodData;
-
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class InterruptHook {
 
-    private static final String PLAY_ANCHOR = "playAudioForLocalOrRemoteInternal";
-    private static final String PLAYER_ANCHOR = "state change to blocking";
     private static volatile boolean loggedTarget = false;
     private static volatile boolean loggedMissing = false;
 
-    static void install(final XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+    static void install(final XC_LoadPackage.LoadPackageParam lpparam, HookIndex index) {
         if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null
-                || bridge == null) {
+                || index == null) {
             return;
         }
         final File modeFile = new File(lpparam.appInfo.dataDir, "files/custom_sounds/mode");
         try {
-            List<MethodData> play = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(PLAY_ANCHOR)));
-            List<MethodData> anchor = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(PLAYER_ANCHOR)));
-            Method playMethod = PlaybackUtils.unique(play, lpparam.classLoader, PlaybackUtils::callable);
-            Method state = PlaybackUtils.unique(anchor, lpparam.classLoader, PlaybackUtils::playerAnchor);
+            List<Method> play = index.methods(HookIndex.Target.SONIC);
+            List<Method> anchor = index.methods(HookIndex.Target.PLAYER);
+            Method playMethod = PlaybackUtils.unique(play, PlaybackUtils::callable);
+            Method state = PlaybackUtils.unique(anchor, PlaybackUtils::playerAnchor);
             if (playMethod == null || state == null) {
                 XposedBridge.log("[InterruptHook] ambiguous or missing: play=" + play.size() + " player=" + anchor.size());
                 return;
@@ -60,6 +51,7 @@ public class InterruptHook {
                     }
                 }
             });
+            HookReport.installed(HookReport.Target.InterruptHook);
             XposedBridge.log("[InterruptHook] hooked " + playMethod.getDeclaringClass().getName() + "." + playMethod.getName());
         } catch (Throwable t) {
             XposedBridge.log("[InterruptHook] install error: " + t);

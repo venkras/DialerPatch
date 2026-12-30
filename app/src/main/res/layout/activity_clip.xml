@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/colorSurface">
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/clip_toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="?attr/actionBarSize"
+        app:navigationIcon="@drawable/ic_back"
+        app:navigationIconTint="?attr/colorOnSurface"
+        app:title="@string/clip_editor" />
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/clip_loading"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:indeterminate="true" />
+    <ScrollView
+        android:id="@+id/clip_body"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="24dp"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/clip_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginVertical="12dp"
+                android:textAppearance="?attr/textAppearanceTitleLarge"
+                android:textColor="?attr/colorOnSurface" />
+            <com.google.android.material.card.MaterialCardView
+                style="@style/DialerCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingVertical="12dp"
+                    android:orientation="vertical">
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/clip_position"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:singleLine="false"
+                        android:textAppearance="?attr/textAppearanceTitleLarge" />
+                    <com.venkras.dialerpatch.WaveformView
+                        android:id="@+id/wave"
+                        android:layout_width="match_parent"
+                        android:layout_height="206dp"
+                        android:contentDescription="@string/clip_wave" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center">
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/clip_less"
+                            style="@style/DialerAction"
+                            android:contentDescription="@string/clip_less"
+                            app:icon="@drawable/ic_minus" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/clip_play"
+                            style="@style/Widget.Material3.Button.IconButton.Filled"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:layout_marginHorizontal="8dp"
+                            android:contentDescription="@string/play"
+                            app:icon="@drawable/ic_play" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/clip_stop"
+                            style="@style/DialerAction"
+                            android:layout_marginEnd="8dp"
+                            android:contentDescription="@string/stop"
+                            app:icon="@drawable/ic_stop" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/clip_more"
+                            style="@style/DialerAction"
+                            android:contentDescription="@string/clip_more"
+                            app:icon="@drawable/ic_add" />
+                    </LinearLayout>
+                    <TextView
+                        android:id="@+id/clip_duration"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <LinearLayout
+                android:id="@+id/clip_edges"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/clip_start"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="2dp"
+                    android:singleLine="false" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/clip_end"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="2dp"
+                    android:singleLine="false" />
+            </LinearLayout>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/clip_reset"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/clip_reset" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:id="@+id/clip_hint"
+                android:text="@string/clip_hint"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/clip_copy"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="false"
+                android:text="@string/clip_copy" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/clip_replace"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="false"
+                android:text="@string/clip_replace" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

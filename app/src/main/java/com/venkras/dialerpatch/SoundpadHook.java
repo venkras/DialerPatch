@@ -1,21 +1,20 @@
 package com.venkras.dialerpatch;
 
 import android.media.MediaMetadataRetriever;
+import android.os.FileObserver;
 import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
-
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.result.MethodData;
+import java.util.concurrent.TimeUnit;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -23,10 +22,6 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import de.robv.android.xposed.callbacks.XCallback;
 
 public class SoundpadHook {
-
-    private static final String PLAY_ANCHOR = "playAllowingMutedCall(%s)";
-    private static final String PLAYER_ANCHOR = "state change to blocking";
-    private static final String SONIC_PLAY_ANCHOR = "playAudioForLocalOrRemoteInternal";
 
     private static final String CMD_STOP = "__stop__";
     private static final String CMD_PAUSE = "__pause__";
@@ -39,6 +34,10 @@ public class SoundpadHook {
     private static final Object CAPTURE_LOCK = new Object();
     private static volatile Object player;
     private static volatile Object icd;
+    // The dialer may reuse these objects across calls. Keep them alive only while active.
+    private static WeakReference<Object> idlePlayer = new WeakReference<>(null);
+    private static WeakReference<Object> idleOwner = new WeakReference<>(null);
+    private static boolean retainAudio;
     private static Method playMethod;
     private static Class<?> icdClass;
     private static File soundsDir;
@@ -61,6 +60,15 @@ public class SoundpadHook {
 
     private static long seq;
     private static long lastStateWrite;
+    private static boolean lastReady;
+    private static SoundpadCalls.Interval interval;
+    private static volatile CommandWatch watcher;
+
+    static void callChanged() {
+        CommandWatch w = watcher;
+        if (w != null) w.wake.offer(false);
+    }
+
     private static long lastNotReadyLog;
     private static boolean loggedIcd;
     private static Class<?> playerType;
@@ -71,29 +79,28 @@ public class SoundpadHook {
         XposedBridge.log("[Soundpad] " + s);
     }
 
-    static void install(final XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+    static void install(final XC_LoadPackage.LoadPackageParam lpparam, HookIndex index) {
         if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null
-                || bridge == null) {
+                || index == null) {
             return;
+        }
+        if (lpparam.processName != null && !lpparam.processName.equals(lpparam.packageName)) {
+            log("secondary process=" + lpparam.processName);
         }
         soundsDir = new File(lpparam.appInfo.dataDir, "files/custom_sounds");
         stateFile = new File(soundsDir, "state");
         tmpDir = new File(soundsDir, "tmp");
         tmpDir.mkdirs();
         cleanTmp();
-        ClassLoader cl = lpparam.classLoader;
         Method sonicPlay = null;
         try {
-            List<MethodData> play = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(PLAY_ANCHOR)));
-            List<MethodData> anchor = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(PLAYER_ANCHOR)));
-            List<MethodData> sonic = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(SONIC_PLAY_ANCHOR)));
-            playMethod = PlaybackUtils.unique(play, cl, m ->
+            List<Method> play = index.methods(HookIndex.Target.PLAY);
+            List<Method> anchor = index.methods(HookIndex.Target.PLAYER);
+            List<Method> sonic = index.methods(HookIndex.Target.SONIC);
+            playMethod = PlaybackUtils.unique(play, m ->
                 !java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 1
                     && m.getParameterTypes()[0] == String.class && Future.class.isAssignableFrom(m.getReturnType()));
-            Method state = PlaybackUtils.unique(anchor, cl, PlaybackUtils::playerAnchor);
+            Method state = PlaybackUtils.unique(anchor, PlaybackUtils::playerAnchor);
             if (playMethod == null || state == null) {
                 log("missing/ambiguous: play=" + play.size() + " player=" + anchor.size());
                 return;
@@ -102,7 +109,7 @@ public class SoundpadHook {
             icdClass = playMethod.getDeclaringClass();
             Class<?> playerClass = state.getDeclaringClass();
             playerType = playerClass;
-            sonicPlay = PlaybackUtils.unique(sonic, cl, PlaybackUtils::callable);
+            sonicPlay = PlaybackUtils.unique(sonic, PlaybackUtils::callable);
 
             hookPlayerClass(playerClass);
             hookIcdClass();
@@ -117,6 +124,7 @@ public class SoundpadHook {
             log("install error: " + t);
             return;
         }
+        SoundpadCalls.install(lpparam.classLoader);
         Thread th = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -125,6 +133,7 @@ public class SoundpadHook {
         }, "DialerPatch-soundpad");
         th.setDaemon(true);
         th.start();
+        HookReport.installed(HookReport.Target.SoundpadHook);
     }
 
     private static void hookPlayerClass(Class<?> playerClass) {
@@ -144,17 +153,23 @@ public class SoundpadHook {
         }
     }
 
+    // Called under CAPTURE_LOCK. Telecom, not reference liveness, controls readiness.
+    private static void storeAudio(Object selected, Object owner) {
+        if (idlePlayer.get() != selected) idlePlayer = new WeakReference<>(selected);
+        if (idleOwner.get() != owner) idleOwner = new WeakReference<>(owner);
+        player = retainAudio ? selected : null;
+        icd = retainAudio ? owner : null;
+    }
+
     private static void capturePlayer(Object obj) {
         if (obj == null || obj == player) return;
         long start = SystemClock.elapsedRealtime();
         Object linked = PlaybackUtils.findNestedField(obj, icdClass);
         synchronized (CAPTURE_LOCK) {
-            if (player != null && obj != player) {
-                log("player changed");
-                icd = null;
-            }
-            player = obj;
-            if (linked != null) icd = linked;
+            Object previous = idlePlayer.get();
+            if (previous != null && previous != obj) log("player changed");
+            else if (linked == null) linked = idleOwner.get();
+            storeAudio(obj, linked);
         }
         logSlow("capture", start);
     }
@@ -185,11 +200,10 @@ public class SoundpadHook {
             return;
         }
         synchronized (CAPTURE_LOCK) {
-            if (icd != null && icd != obj) {
-                log("audio owner changed");
-                player = null;
-            }
-            icd = obj;
+            Object previous = idleOwner.get();
+            boolean changed = previous != null && previous != obj;
+            if (changed) log("audio owner changed");
+            storeAudio(changed ? null : idlePlayer.get(), obj);
             if (!loggedIcd) {
                 loggedIcd = true;
                 log("audio owner captured");
@@ -232,11 +246,74 @@ public class SoundpadHook {
         }
     }
 
+    // Both cmd and state are published by rename. Watch their parent across replacements.
+    private static final class CommandWatch extends FileObserver {
+        private final ArrayBlockingQueue<Boolean> wake = new ArrayBlockingQueue<>(1);
+        private volatile long lastEvent = -1;
+        private boolean reported;
+
+        @SuppressWarnings("deprecation") // String constructor supports Android 8 and 9.
+        CommandWatch(File directory) {
+            super(directory.getAbsolutePath(), MOVED_TO | DELETE_SELF | MOVE_SELF);
+        }
+
+        @Override public void onEvent(int event, String path) {
+            if ((event & (DELETE_SELF | MOVE_SELF)) != 0) {
+                lastEvent = -1;
+                wake.offer(true);
+            } else if ((event & MOVED_TO) != 0) {
+                // Our own state heartbeat proves the watch works, even before the first command.
+                if ("state".equals(path) || "cmd".equals(path)) {
+                    lastEvent = SystemClock.elapsedRealtime();
+                    if ("cmd".equals(path)) wake.offer(true);
+                }
+            }
+        }
+
+        void awaitCommand(boolean active) throws InterruptedException {
+            long seen = lastEvent;
+            boolean healthy = seen >= 0 && SystemClock.elapsedRealtime() - seen < 8000;
+            HookReport.observer(healthy ? (reported ? 2 : 1) : 3);
+            if (Boolean.TRUE.equals(wake.poll(!active && healthy ? 1000 : 250, TimeUnit.MILLISECONDS))
+                    && !reported && lastEvent >= 0) {
+                reported = true;
+                HookReport.observer(2);
+                log("command watch active");
+            }
+        }
+    }
+
     private static void loop() {
+        CommandWatch watch = null;
+        try {
+            watch = new CommandWatch(soundsDir);
+            watch.startWatching();
+        } catch (Throwable t) {
+            watch = null;
+            HookReport.observer(3);
+            log("command watch unavailable, polling: " + t.getClass().getSimpleName());
+        }
+        try {
+            watcher = watch;
+            consumeCommands(watch);
+        } finally {
+            watcher = null;
+            if (watch != null) {
+                try { watch.stopWatching(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void consumeCommands(CommandWatch watch) {
         File cmd = new File(soundsDir, "cmd");
         while (true) {
             try {
-                Thread.sleep(250);
+                boolean active;
+                synchronized (LOCK) {
+                    active = currentActive || currentPlaying || currentPaused;
+                }
+                if (watch == null) Thread.sleep(250);
+                else watch.awaitCommand(active);
                 synchronized (LOCK) {
                     updateLocked();
                 }
@@ -261,6 +338,21 @@ public class SoundpadHook {
     }
 
     private static void updateLocked() {
+        SoundpadCalls.Interval next = SoundpadCalls.current();
+        boolean changed = next != interval;
+        if (changed) {
+            interval = next;
+            if (currentActive || currentName != null) {
+                // A shared player may already belong to another call. Stop only our handle.
+                playbackPlayer = null;
+                stopLocked(true, true);
+            }
+            synchronized (CAPTURE_LOCK) {
+                retainAudio = next != null;
+                storeAudio(idlePlayer.get(), idleOwner.get());
+            }
+            log(next == null ? "call inactive" : "call active");
+        }
         if (currentActive && currentPlaying) {
             long pos = positionLocked();
             if (!resolveHandleLocked()) {
@@ -277,7 +369,7 @@ public class SoundpadHook {
                 currentTemp = null;
             }
         }
-        writeStateLocked(false);
+        writeStateLocked(changed);
     }
 
     private static boolean resolveHandleLocked() {
@@ -312,6 +404,12 @@ public class SoundpadHook {
         }
         long age = System.currentTimeMillis() - cmd.lastModified();
         if (age < -2000 || age > 10000 || line == null) return;
+        synchronized (LOCK) {
+            if (interval == null || interval != SoundpadCalls.current() || cmd.lastModified() < interval.since) {
+                updateLocked();
+                return;
+            }
+        }
         String command = line.trim();
         if (command.isEmpty()) {
             return;
@@ -378,6 +476,7 @@ public class SoundpadHook {
     }
 
     private static boolean playLocked(String name, long fromMs) {
+        if (interval == null || interval != SoundpadCalls.current()) return false;
         Object ic = resolveIcd();
         if (ic == null) {
             notReady("icd not captured yet");
@@ -416,18 +515,18 @@ public class SoundpadHook {
         try {
             Object selected;
             synchronized (CAPTURE_LOCK) {
-                if (ic != icd) {
+                if (ic != icd || interval != SoundpadCalls.current()) {
                     if (temp != null) temp.delete();
                     return false;
                 }
                 selected = player;
             }
             stopLocked(true, true);
-            if (selected != null && selected == player && ic == icd) {
+            if (selected != null && selected == player && ic == icd && interval == SoundpadCalls.current()) {
                 InterruptHook.cancelCurrent(selected);
                 sleep(180);
             }
-            if (ic != icd) {
+            if (ic != icd || interval != SoundpadCalls.current()) {
                 if (temp != null) temp.delete();
                 return false;
             }
@@ -560,7 +659,7 @@ public class SoundpadHook {
     private static Object resolveIcd() {
         synchronized (CAPTURE_LOCK) {
             if (icd == null && player != null && icdClass != null) {
-                icd = PlaybackUtils.findNestedField(player, icdClass);
+                storeAudio(player, PlaybackUtils.findNestedField(player, icdClass));
             }
             return icd;
         }
@@ -617,13 +716,16 @@ public class SoundpadHook {
         }
         long now = System.currentTimeMillis();
         long tick = SystemClock.elapsedRealtime();
-        long minGap = (currentActive || currentPlaying || currentPaused) ? 400 : 5000;
-        if (!force && lastStateWrite != 0 && tick - lastStateWrite < minGap) {
+        long minGap = (currentActive || currentPlaying || currentPaused) ? 400 : lastReady ? 1000 : 5000;
+        boolean connected = interval != null && interval == SoundpadCalls.current();
+        if (!force && lastStateWrite != 0 && tick - lastStateWrite < minGap
+                && lastReady == (connected && icd != null)) {
             return;
         }
         long pos = positionLocked();
         StringBuilder sb = new StringBuilder(192);
-        sb.append("ready=").append(resolveIcd() != null ? 1 : 0).append('\n');
+        boolean ready = connected && resolveIcd() != null;
+        sb.append("ready=").append(ready ? 1 : 0).append('\n');
         sb.append("active=").append(currentActive ? 1 : 0).append('\n');
         sb.append("playing=").append(currentPlaying ? 1 : 0).append('\n');
         sb.append("paused=").append(currentPaused ? 1 : 0).append('\n');
@@ -639,6 +741,7 @@ public class SoundpadHook {
                 fos.write(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             if (!temp.renameTo(stateFile)) throw new java.io.IOException();
+            lastReady = ready;
             lastStateWrite = tick;
         } catch (Throwable t) {
             if (temp != null) temp.delete();

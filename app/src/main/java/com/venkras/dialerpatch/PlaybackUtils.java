@@ -14,12 +14,11 @@ final class PlaybackUtils {
     private PlaybackUtils() {
     }
 
-    static Method unique(java.util.List<org.luckypray.dexkit.result.MethodData> methods,
-                         ClassLoader loader, java.util.function.Predicate<Method> accepts) {
+    static Method unique(java.util.List<Method> methods,
+                         java.util.function.Predicate<Method> accepts) {
         Method selected = null;
-        for (org.luckypray.dexkit.result.MethodData data : methods) {
+        for (Method method : methods) {
             try {
-                Method method = data.getMethodInstance(loader);
                 if (!accepts.test(method)) continue;
                 if (selected != null) return null;
                 selected = method;

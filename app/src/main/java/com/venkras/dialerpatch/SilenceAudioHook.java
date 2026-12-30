@@ -41,6 +41,7 @@ public class SilenceAudioHook {
             hookUriDataSource();
             hookFdDataSource();
             hookStart();
+            HookReport.installed(HookReport.Target.SilenceAudioHook);
             XposedBridge.log(TAG + "hooked audio for [" + MediaPlayer.class.getName() + "]");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "registration failed: " + t.getClass().getSimpleName());

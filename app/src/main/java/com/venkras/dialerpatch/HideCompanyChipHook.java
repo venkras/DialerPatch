@@ -1,6 +1,5 @@
 package com.venkras.dialerpatch;
 
-
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
@@ -9,11 +8,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.result.MethodData;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -30,7 +24,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class HideCompanyChipHook {
 
     private static final String TAG = "[HideCompanyChip]";
-    private static final String ANCHOR = "caller_id_crowdsourcing_opt_in_chip";
+    private static final String ANCHOR = HookIndex.Target.CHIP.anchor;
     private static final long CACHE_MS = 1000;
 
     private static volatile boolean loggedHidden = false;
@@ -40,22 +34,20 @@ public class HideCompanyChipHook {
 
     private static volatile Field chipTagField = null;
 
-    static void install(final XC_LoadPackage.LoadPackageParam lpparam, DexKitBridge bridge) {
+    static void install(final XC_LoadPackage.LoadPackageParam lpparam, HookIndex index) {
         if (lpparam.appInfo == null || lpparam.appInfo.sourceDir == null || lpparam.appInfo.dataDir == null
-                || bridge == null) {
+                || index == null) {
             XposedBridge.log(TAG + " no app info, hook not installed");
             return;
         }
         final File settingFile =
             new File(lpparam.appInfo.dataDir, "files/custom_sounds/hide_company_chip");
         try {
-            List<MethodData> found = bridge.findMethod(FindMethod.create()
-                .matcher(MethodMatcher.create().usingStrings(ANCHOR)));
+            List<Method> found = index.methods(HookIndex.Target.CHIP);
 
             List<Method> factories = new ArrayList<>();
-            for (MethodData data : found) {
+            for (Method method : found) {
                 try {
-                    Method method = data.getMethodInstance(lpparam.classLoader);
                     if (method.getParameterTypes().length == 1
                             && !method.getReturnType().isPrimitive()) {
                         factories.add(method);
@@ -91,6 +83,7 @@ public class HideCompanyChipHook {
                     }
                 }
             });
+            HookReport.installed(HookReport.Target.HideCompanyChipHook);
             XposedBridge.log(TAG + " hooked " + factoryName);
         } catch (Throwable t) {
             XposedBridge.log(TAG + " install error: " + t);
