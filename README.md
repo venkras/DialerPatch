@@ -79,8 +79,8 @@ Recording laws differ between countries, and many require the consent of the oth
 
 | Dialer version | ROM | Android |
 |---|---|---|
-| 250.0.1037633866-pixel | Redmi 9, LineageOS (3.0 RC3 backup restore and hook registration) | 17 |
-| 251.0.1043207106-publicbeta | OxygenOS 16, OnePlus 13 (3.0 testing) | 16 |
+| 250.0.1037633866-pixel | Redmi 9, LineageOS | 17 |
+| 251.0.1043207106-publicbeta | OxygenOS 16, OnePlus 13 | 16 |
 | 241.0.991235506-publicbeta | OxygenOS 16 | 16 |
 | 240.0.986973448-pixel | PixelOS | 13 |
 
@@ -114,15 +114,6 @@ gradle assembleDebug
 ```
 
 The APK ends up in `app/build/outputs/apk/debug/`. GitHub Actions builds a signed release APK when signing secrets are configured. Without them, it produces a debug APK. Debug and published APKs use different signing keys.
-
-### Publishing a release
-
-1. Set `versionName` and increment `versionCode` in `app/build.gradle` for a new build. Push the changes to `main`. A push only builds and tests the APK.
-2. In GitHub Actions, open **Build APK → Run workflow**, select `main` and enable **publish**. Leave **version** empty to read the version from the signed APK. Entering a value such as `3.0.0` checks the APK version and stops publication on a mismatch.
-3. Enter Markdown in **notes** or leave it empty to use `RELEASE-<versionName>.md` in the repository root. If both are empty, GitHub generates the release notes.
-4. Enable **prerelease** for a test release. For example, run 42 with APK version `3.0.0` creates `V3.0.0-rc.42`, leaving `V3.0.0` available for the stable release. A version that already has a suffix keeps that suffix and requires **prerelease**.
-
-The workflow checks the original signing certificate and rejects existing release tags. It never publishes a debug APK.
 
 ## Disclaimer
 
