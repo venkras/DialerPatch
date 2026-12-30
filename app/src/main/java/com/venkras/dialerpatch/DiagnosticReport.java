@@ -33,10 +33,10 @@ final class DiagnosticReport {
             Build.VERSION.RELEASE, Build.VERSION.SDK_INT));
         String restore = LibraryBackup.details(c);
         if (!restore.isEmpty()) text.append("\n").append(restore);
-        // Read only the timestamp, never copy a state dump, command or shell output to the UI.
+        // Read only protocol metadata and timestamp, never copy a state dump, command or shell output to the UI.
         String script = "test \"$(id -u)\" = 0 || exit 1; echo root=1; "
             + "head -c 4096 " + FileOperations.quote(FileOperations.FILES + "/dialerpatch-report")
-            + " 2>/dev/null; echo; grep '^updated=[0-9]*$' "
+            + " 2>/dev/null; echo; grep -E '^(updated=[0-9]+|dp2=[-a-zA-Z0-9.|]+)$' "
             + FileOperations.quote(FileOperations.DIR + "/state") + " 2>/dev/null || :";
         RootExecutor.Result r = RootExecutor.run(c, script);
         Properties p = new Properties();
@@ -46,9 +46,14 @@ final class DiagnosticReport {
         text.append(c.getString(R.string.diag_root, c.getString(root ? R.string.diag_ok : R.string.diag_unknown)));
         if (!root) return text.append("\n").append(r.error == null ? c.getString(R.string.diag_unknown) : r.error).toString();
         long now = System.currentTimeMillis();
-        long age = now - number(p, "updated");
+        PadProtocol.State wire = PadProtocol.State.parse(p.getProperty("dp2", ""));
+        long age = wire == null ? now - number(p, "updated")
+                : android.os.SystemClock.elapsedRealtime() - wire.elapsed;
         text.append(c.getString(R.string.diag_link, c.getString(age >= -1000 && age <= 12000
             ? R.string.diag_recent : R.string.diag_no_link)));
+        if (age >= -1000 && age <= 12000) {
+            text.append(c.getString(R.string.diag_protocol, wire == null ? 1 : 2));
+        }
         long installed = number(p, "installed");
         long updated = 0;
         for (String pkg : new String[]{c.getPackageName(), "com.google.android.dialer"}) {

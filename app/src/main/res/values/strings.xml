@@ -208,4 +208,6 @@
     <string name="clip_milliseconds">%1$d</string>
     <string name="settings_local_active">Settings · Saved in local storage</string>
     <string name="settings_local_failed">Settings · Local save failed. Check free space and save a ZIP backup.</string>
+    <string name="command_rejected">The dialer could not carry out the soundpad command.</string>
+    <string name="diag_protocol">\nSoundpad protocol · v%1$d</string>
 </resources>

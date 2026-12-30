@@ -177,6 +177,7 @@ public class MainActivity extends AppCompatActivity {
     private int readGeneration;
     private boolean remotePanelHidden = false;
     private long padCommandHoldUntil;
+    private long pendingCommand;
     private long lastRemotePoll;
     private final RemoteState remote = new RemoteState();
     private final Handler padHandler = new Handler(Looper.getMainLooper());
@@ -674,6 +675,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static class RemoteState {
+        PadProtocol.State wire;
+        long track;
+        long positionTick;
         boolean known;
         boolean ready;
         boolean active;
@@ -702,6 +706,12 @@ public class MainActivity extends AppCompatActivity {
                 if (("active".equals(key) || "ready".equals(key) || "playing".equals(key)
                         || "paused".equals(key)) && !"1".equals(value) && !"0".equals(value)) return null;
                 switch (key) {
+                    case "dp2":
+                        s.wire = PadProtocol.State.parse(value);
+                        if (s.wire == null) return null;
+                        s.track = s.wire.track;
+                        s.positionTick = s.wire.elapsed;
+                        break;
                     case "ready":
                         s.ready = "1".equals(value);
                         break;
@@ -741,6 +751,7 @@ public class MainActivity extends AppCompatActivity {
                     || s.dur > 0 && s.pos > s.dur) {
                 return null;
             }
+            if (s.wire != null && s.ready && "-".equals(s.wire.session)) return null;
             s.known = true;
             return s;
         }
@@ -754,6 +765,9 @@ public class MainActivity extends AppCompatActivity {
         }
 
         void copyFrom(RemoteState o) {
+            wire = o.wire;
+            track = o.track;
+            positionTick = o.positionTick;
             known = o.known;
             ready = o.ready;
             active = o.active;
@@ -1432,6 +1446,7 @@ public class MainActivity extends AppCompatActivity {
             remote.name = name;
             remote.pos = 0;
             remote.updated = System.currentTimeMillis();
+            remote.positionTick = SystemClock.elapsedRealtime();
             remote.dur = catalog == null ? 0 : catalog.duration(file);
         }
         sendCommand(CMD_PLAY_PREFIX + name);
@@ -1448,15 +1463,26 @@ public class MainActivity extends AppCompatActivity {
         if (selecting) return;
         long queued = SystemClock.elapsedRealtime();
         Object token = pollToken;
-        COMMANDS.submit(command, remote.name, () -> {
+        // Freeze the session before waiting for the worker or su.
+        PadProtocol.State wire = remote.wire;
+        pendingCommand = wire == null ? 0 : PadProtocol.nextId(SystemClock.elapsedRealtimeNanos());
+        if (wire != null) {
+            padCommandHoldUntil = queued + 5500;
+            if (command.startsWith(CMD_PLAY_PREFIX)) remote.track = pendingCommand;
+        }
+        String payload = wire == null ? command
+                : new PadProtocol.Command(wire.session, pendingCommand, remote.track, command).encode();
+        String key = wire == null ? remote.name : wire.session + "/" + remote.track;
+        COMMANDS.submit(command, key, () -> {
             String cmd = FileOperations.directory()
                 + "n=0; while [ -e \"$D/cmd\" ]; do n=$((n+1)); [ $n -le 40 ] || exit 75; sleep 0.05; done; "
-                + FileOperations.publish(command, CUSTOM_DIR + "/cmd", true);
+                + FileOperations.publish(payload, CUSTOM_DIR + "/cmd", true);
             boolean stale = SystemClock.elapsedRealtime() - queued > 5000 && !"__stop__".equals(command);
             String err = stale ? getString(R.string.command_expired) : runSu(cmd);
             runOnUiThread(() -> {
                 if (!uiLive() || !resumed || token != pollToken) return;
                 if (err != null) {
+                    pendingCommand = 0;
                     padCommandHoldUntil = 0;
                     remote.copyFrom(confirmed);
                     remotePanelHidden = false;
@@ -1481,6 +1507,7 @@ public class MainActivity extends AppCompatActivity {
             remote.paused = false;
             remote.pos = 0;
             remote.updated = System.currentTimeMillis();
+            remote.positionTick = SystemClock.elapsedRealtime();
         }
         sendCommand("__stop__");
         renderPadPlayer();
@@ -1501,6 +1528,7 @@ public class MainActivity extends AppCompatActivity {
         if (remote.known && remote.active) {
             remote.pos = remotePositionNow();
             remote.updated = System.currentTimeMillis();
+            remote.positionTick = SystemClock.elapsedRealtime();
             remote.playing = false;
             remote.paused = true;
         }
@@ -1527,6 +1555,7 @@ public class MainActivity extends AppCompatActivity {
             remote.playing = true;
             remote.paused = false;
             remote.updated = System.currentTimeMillis();
+            remote.positionTick = SystemClock.elapsedRealtime();
         }
         sendCommand("__resume__");
         renderPadPlayer();
@@ -1544,6 +1573,7 @@ public class MainActivity extends AppCompatActivity {
         if (remote.known && remote.active) {
             remote.pos = Math.max(0, ms);
             remote.updated = System.currentTimeMillis();
+            remote.positionTick = SystemClock.elapsedRealtime();
         }
         sendCommand("__seek__:" + ms);
         renderPadPlayer();
@@ -1948,7 +1978,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static boolean fresh(RemoteState state) {
-        long age = System.currentTimeMillis() - state.updated;
+        long age = state.wire == null ? System.currentTimeMillis() - state.updated
+                : SystemClock.elapsedRealtime() - state.wire.elapsed;
         return age >= -1000 && age <= (state.active || state.ready ? 3000 : 12000);
     }
 
@@ -1959,6 +1990,7 @@ public class MainActivity extends AppCompatActivity {
         stateRead = null;
         pollToken = new Object();
         lastRemotePoll = 0;
+        pendingCommand = 0;
         padCommandHoldUntil = 0;
         confirmed.copyFrom(new RemoteState());
         remote.copyFrom(confirmed);
@@ -1970,6 +2002,7 @@ public class MainActivity extends AppCompatActivity {
         if (fresh(confirmed) && SystemClock.elapsedRealtime() - lastStateElapsed <=
                 (confirmed.active || confirmed.ready ? 3000 : 12000)) return;
         stateLost = true;
+        pendingCommand = 0;
         padCommandHoldUntil = 0;
         remote.copyFrom(new RemoteState());
         if (mirrored) closePreviewQuiet();
@@ -1979,7 +2012,30 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyRemoteState(RemoteState state) {
-        if (!confirmed.known || state.updated != confirmed.updated) {
+        PadProtocol.State wire = state.wire;
+        PadProtocol.State previous = confirmed.wire;
+        boolean changed = previous == null ? wire != null : wire == null || !previous.session.equals(wire.session);
+        if (!changed && wire != null && !"-".equals(wire.session) && wire.revision < previous.revision) return;
+        long now = SystemClock.elapsedRealtime();
+        if (changed) {
+            pendingCommand = 0;
+            padCommandHoldUntil = 0;
+            pollToken = new Object();
+            if (mirrored) closePreviewQuiet();
+        } else if (pendingCommand != 0 && wire != null) {
+            boolean timedOut = now >= padCommandHoldUntil;
+            boolean answered = wire.ack == pendingCommand && !"running".equals(wire.result);
+            if (answered || wire.ack > pendingCommand || timedOut || !state.ready) {
+                pendingCommand = 0;
+                padCommandHoldUntil = 0;
+                if (answered && "rejected".equals(wire.result)) notifyUser(getString(R.string.command_rejected));
+                else if ((answered && "expired".equals(wire.result))
+                        || (!answered && state.ready && timedOut))
+                    notifyUser(getString(R.string.command_expired));
+            }
+        }
+        if (!confirmed.known || changed || (wire != null ? wire.revision != previous.revision
+                : state.updated != confirmed.updated)) {
             lastStateElapsed = SystemClock.elapsedRealtime();
         } else if (stateLost) {
             return;
@@ -1987,7 +2043,6 @@ public class MainActivity extends AppCompatActivity {
         stateLost = false;
         confirmed.copyFrom(state);
         boolean wasDim = !remote.ready;
-        long now = SystemClock.elapsedRealtime();
         if (!state.ready) {
             padCommandHoldUntil = 0;
             remote.copyFrom(state);
@@ -2046,7 +2101,8 @@ public class MainActivity extends AppCompatActivity {
     private long remotePositionNow() {
         long shown = remote.pos;
         if (remote.playing && remote.updated > 0) {
-            long elapsed = stateLost ? 0 : System.currentTimeMillis() - remote.updated;
+            long elapsed = stateLost ? 0 : remote.wire == null ? System.currentTimeMillis() - remote.updated
+                    : SystemClock.elapsedRealtime() - remote.positionTick;
             if (elapsed > 0) {
                 shown += elapsed;
             }
@@ -2236,7 +2292,8 @@ public class MainActivity extends AppCompatActivity {
     private String selectedTrack() {
         if (emojiVisible()) return "emoji/" + emojiGeneration;
         if (previewOnly()) return "local/" + padCurrent;
-        return remote.active ? remote.name + "/" + remote.start : null;
+        if (!remote.active) return null;
+        return remote.wire == null ? remote.name + "/" + remote.start : remote.wire.session + "/" + remote.track;
     }
 
     private void updateSlider(long pos, long dur, boolean playing) {

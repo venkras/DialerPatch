@@ -62,6 +62,7 @@ public class SoundpadHook {
     private static long lastStateWrite;
     private static boolean lastReady;
     private static SoundpadCalls.Interval interval;
+    private static final PadProtocol.Receiver protocol = new PadProtocol.Receiver();
     private static volatile CommandWatch watcher;
 
     static void callChanged() {
@@ -342,6 +343,7 @@ public class SoundpadHook {
         boolean changed = next != interval;
         if (changed) {
             interval = next;
+            protocol.changeCall(next != null);
             if (currentActive || currentName != null) {
                 // A shared player may already belong to another call. Stop only our handle.
                 playbackPlayer = null;
@@ -397,78 +399,76 @@ public class SoundpadHook {
     }
 
     private static void handle(File cmd) throws Exception {
-        String line = null;
+        if (cmd.length() > 2048) return;
+        String line;
         try (BufferedReader r = new BufferedReader(new FileReader(cmd))) {
             line = r.readLine();
-        } catch (Throwable ignored) {
+            if (line == null || r.readLine() != null) return;
         }
-        long age = System.currentTimeMillis() - cmd.lastModified();
-        if (age < -2000 || age > 10000 || line == null) return;
+        boolean modern = line.startsWith(PadProtocol.PREFIX);
+        PadProtocol.Command request = modern ? PadProtocol.Command.parse(line) : null;
+        if (modern && request == null) return;
         synchronized (LOCK) {
-            if (interval == null || interval != SoundpadCalls.current() || cmd.lastModified() < interval.since) {
+            if (interval == null || interval != SoundpadCalls.current()) {
                 updateLocked();
                 return;
             }
-        }
-        String command = line.trim();
-        if (command.isEmpty()) {
-            return;
-        }
-        if (CMD_STOP.equals(command)) {
-            synchronized (LOCK) {
-                stopLocked(true, true);
+            if (request == null) {
+                // Older clients have no request ID or monotonic timestamp.
+                long age = System.currentTimeMillis() - cmd.lastModified();
+                if (age < -2000 || age > 10000 || cmd.lastModified() < interval.since) return;
+            } else if (!protocol.begin(request, SystemClock.elapsedRealtimeNanos())) {
                 writeStateLocked(true);
+                return;
             }
+            boolean ok = false;
+            String text = request == null ? line.trim() : request.text;
+            try {
+                if (request != null) writeStateLocked(true);
+                if (interval != SoundpadCalls.current()) return;
+                ok = executeLocked(text, request == null);
+                if (request == null && ok && (text.startsWith(CMD_PLAY) || text.startsWith("pad_"))) {
+                    protocol.track = SystemClock.elapsedRealtimeNanos();
+                }
+            } finally {
+                if (request != null) protocol.finish(request, ok);
+                if (!currentActive) protocol.track = 0;
+                if (interval != SoundpadCalls.current()) updateLocked();
+                else writeStateLocked(true);
+            }
+        }
+    }
+
+    private static boolean executeLocked(String command, boolean legacy) {
+        if (CMD_STOP.equals(command)) {
+            stopLocked(true, true);
             log("stop");
-            return;
+            return true;
         }
         if (CMD_PAUSE.equals(command)) {
-            synchronized (LOCK) {
-                boolean ok = pauseLocked();
-                writeStateLocked(true);
-                if (ok) {
-                    log("pause at " + currentPositionMs + "ms");
-                }
-            }
-            return;
+            if (!legacy && currentPaused) return true;
+            if (!pauseLocked()) return false;
+            log("pause at " + currentPositionMs + "ms");
+            return true;
         }
         if (CMD_RESUME.equals(command)) {
-            synchronized (LOCK) {
-                boolean ok = resumeLocked();
-                writeStateLocked(true);
-                if (ok) {
-                    log("resume at " + currentPositionMs + "ms");
-                }
-            }
-            return;
+            if (!legacy && currentPlaying) return true;
+            if (!resumeLocked()) return false;
+            log("resume at " + currentPositionMs + "ms");
+            return true;
         }
         if (command.startsWith(CMD_SEEK)) {
             long ms;
-            try {
-                ms = Long.parseLong(command.substring(CMD_SEEK.length()).trim());
-            } catch (Throwable t) {
-                log("bad seek command");
-                return;
-            }
-            synchronized (LOCK) {
-                boolean ok = seekLocked(ms);
-                writeStateLocked(true);
-                if (ok) {
-                    log("seek to " + ms + "ms");
-                }
-            }
-            return;
+            try { ms = Long.parseLong(command.substring(CMD_SEEK.length()).trim()); }
+            catch (NumberFormatException invalid) { return false; }
+            if (!seekLocked(ms)) return false;
+            log("seek to " + ms + "ms");
+            return true;
         }
+        if (!legacy && !command.startsWith(CMD_PLAY)) return false;
         String name = command.startsWith(CMD_PLAY) ? command.substring(CMD_PLAY.length()) : command;
         name = name.trim();
-        if (!validName(name)) {
-            log("bad name");
-            return;
-        }
-        synchronized (LOCK) {
-            playLocked(name, 0);
-            writeStateLocked(true);
-        }
+        return validName(name) && playLocked(name, 0);
     }
 
     private static boolean validName(String name) {
@@ -725,6 +725,8 @@ public class SoundpadHook {
         long pos = positionLocked();
         StringBuilder sb = new StringBuilder(192);
         boolean ready = connected && resolveIcd() != null;
+        if (!currentActive) protocol.track = 0;
+        sb.append(protocol.state(tick));
         sb.append("ready=").append(ready ? 1 : 0).append('\n');
         sb.append("active=").append(currentActive ? 1 : 0).append('\n');
         sb.append("playing=").append(currentPlaying ? 1 : 0).append('\n');
