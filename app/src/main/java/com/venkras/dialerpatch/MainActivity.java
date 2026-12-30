@@ -272,7 +272,7 @@ public class MainActivity extends AppCompatActivity {
             }
             return insets;
         });
-        if (prefs.contains(LibraryBackup.PENDING)) recoverLibrary();
+        if (LibraryBackup.pending(this)) recoverLibrary();
         else FILE_WRITES.execute(this::syncInterruptMode);
     }
 
@@ -1043,7 +1043,7 @@ public class MainActivity extends AppCompatActivity {
 
     private File padDir() {
         File d = new File(getFilesDir(), "pad");
-        if (!prefs.contains(LibraryBackup.PENDING)) d.mkdirs();
+        if (!LibraryBackup.pending(this)) d.mkdirs();
         return d;
     }
 

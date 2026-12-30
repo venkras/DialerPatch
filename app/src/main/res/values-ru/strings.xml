@@ -206,4 +206,5 @@
     <string name="restore_rolling_back">Возвращаем прежнюю библиотеку…</string>
     <string name="clip_hint_pair">%1$s\n%2$s</string>
     <string name="clip_milliseconds">%1$d</string>
+    <string name="restore_settings_unconfirmed">Восстановление · Android не подтвердил запись настроек. Сохранена локальная копия для следующего запуска.</string>
 </resources>

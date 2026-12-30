@@ -72,7 +72,7 @@ public final class ToolsActivity extends AppCompatActivity {
                 cancel();
                 if (action == IMPORT) return R.string.backup_invalid;
                 if (action == R.id.restore_backup) {
-                    return app.getSharedPreferences("settings", 0).contains(LibraryBackup.PENDING)
+                    return LibraryBackup.pending(app)
                         ? R.string.restore_recovery : R.string.restore_failed;
                 }
                 return action == R.id.diag_refresh ? R.string.diag_unknown : R.string.backup_failed;

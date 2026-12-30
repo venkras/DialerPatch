@@ -14,7 +14,7 @@ final class LibraryBackup {
     private static final String LOCAL_ONLY = "restore_local_id";
     private static final String FAILURE = "restore_failure";
     private static final String ROLLBACK = "rollback_failure";
-    static final String PENDING = "restore_pending";
+    private static final String PENDING = "restore_pending";
     private static final String[] DIRS = {"pad", "sounds"};
     private final String id = UUID.randomUUID().toString();
     private final File stage;
@@ -80,8 +80,10 @@ final class LibraryBackup {
         String error = prefs.getString(FAILURE, "");
         String rollback = prefs.getString(ROLLBACK, "");
         if (!rollback.isEmpty()) error += (error.isEmpty() ? "" : " / ") + rollback;
-        if (error.isEmpty() && !prefs.contains(PENDING)) return "";
-        return context.getString(prefs.contains(PENDING) ? R.string.restore_pending_code
+        if (error.isEmpty() && !pending(context)) {
+            return unconfirmed == null ? "" : context.getString(R.string.restore_settings_unconfirmed);
+        }
+        return context.getString(pending(context) ? R.string.restore_pending_code
             : R.string.restore_last_error, error);
     }
 
@@ -102,43 +104,72 @@ final class LibraryBackup {
         android.util.Log.w("DialerPatchApp", summary);
     }
 
+    private static final String APPLIED = "restore_applied_id";
+    private static volatile String unconfirmed;
+    private static volatile String checked;
+
+    static boolean pending(Context c) {
+        RestoreJournal journal = new RestoreJournal(c.getFilesDir());
+        return journal.pending() || c.getSharedPreferences("settings", 0).contains(PENDING)
+                || (journal.hasSnapshot() && checked == null);
+    }
+
+    private static void replay(SharedPreferences prefs, RestoreJournal journal) throws IOException {
+        String id = journal.publishedId();
+        if (id == null) return;
+        if (!id.equals(prefs.getString(APPLIED, null))) {
+            SharedPreferences.Editor change = prefs.edit().putString(APPLIED, id)
+                    .remove(FAILURE).remove(ROLLBACK);
+            settings(prefs, change, journal.settings());
+            // A false result can still update the in-memory map. Keep the durable
+            // snapshot until a cold process sees the marker or commit succeeds.
+            unconfirmed = id;
+            if (change.commit()) unconfirmed = null;
+            else {
+                if (!id.equals(prefs.getString(APPLIED, null))) throw new IOException();
+                android.util.Log.w("DialerPatchApp", "restore-settings · awaiting disk confirmation");
+            }
+        }
+        checked = id;
+        if (!journal.pending()) clearConfirmed(journal, id);
+    }
+
+    private static void clearConfirmed(RestoreJournal journal, String id) {
+        if (id.equals(unconfirmed)) return;
+        try { journal.clearSnapshot(); }
+        catch (IOException cleanup) {
+            // The applied ID prevents a leftover snapshot from replacing later edits.
+            android.util.Log.w("DialerPatchApp", "restore-settings · cleanup deferred");
+        }
+    }
+
     void restore() throws Exception {
-        if (values == null || prefs.contains(PENDING)) throw new IOException();
-        Map<String, ?> before = prefs.getAll();
-        boolean prepared = false;
+        if (values == null || pending(app)) throw new IOException();
+        RestoreJournal journal = new RestoreJournal(root);
         String phase = "prepare";
         try {
-            String cmd = RestoreFiles.prepare(id, stage, values);
-            run(app, cmd, 180000);
-            prepared = true;
+            run(app, RestoreFiles.prepare(id, stage, values), 180000);
             phase = "journal";
-            if (!prefs.edit().putString(PENDING, id).putString(LOCAL_ONLY, id).commit()) throw new IOException();
+            journal.begin(id);
             for (String dir : DIRS) {
                 phase = "local-" + dir;
                 RestoreLocal.swap(root, stage, dir);
             }
             phase = "journal-swap";
-            if (!prefs.edit().remove(LOCAL_ONLY).commit()) throw new IOException();
+            journal.beforeDialer(id);
             phase = "dialer-swap";
             run(app, RestoreFiles.swap(id), 120000);
             phase = "settings";
-            SharedPreferences.Editor change = prefs.edit().remove(PENDING).remove(FAILURE).remove(ROLLBACK);
-            settings(prefs, change, values);
-            if (!change.commit()) {
-                // A failed commit also updates the process-local preferences.
-                SharedPreferences.Editor revert = prefs.edit().putString(PENDING, id);
-                settings(prefs, revert, before);
-                if (!revert.commit()) {
-                    android.util.Log.w("DialerPatchApp", "rollback-settings · commit failed");
-                }
-                throw new IOException();
-            }
+            journal.publish(id, values);
+            replay(prefs, journal);
+            journal.finish(id);
+            clearConfirmed(journal, id);
         } catch (Exception failure) {
             record(prefs, FAILURE, phase, failure);
-            if (prepared && prefs.contains(PENDING)) recover(app);
+            if (journal.pending() && recover(app) && id.equals(prefs.getString(APPLIED, null))) return;
             throw failure;
         } finally {
-            if (!prefs.contains(PENDING)) {
+            if (!journal.pending()) {
                 if (stage.exists()) RootExecutor.run(app, RestoreFiles.cleanup(id), 120000);
                 discard();
             }
@@ -147,26 +178,51 @@ final class LibraryBackup {
 
     static boolean recover(Context context) {
         SharedPreferences prefs = context.getSharedPreferences("settings", 0);
-        String id = prefs.getString(PENDING, null);
-        if (id == null) return true;
+        File root = context.getFilesDir();
+        RestoreJournal journal = new RestoreJournal(root);
         String phase = "rollback-journal";
         try {
-            if (!id.matches("[0-9a-f-]{36}")) throw new IOException();
-            File root = context.getFilesDir();
+            String legacy = prefs.getString(PENDING, null);
+            if (legacy != null) {
+                if (!RestoreJournal.valid(legacy)) throw new IOException();
+                if (!journal.legacyDone(legacy)) {
+                    File stage = new File(root, ".restore-" + legacy);
+                    for (String dir : DIRS) {
+                        phase = "rollback-" + dir;
+                        RestoreLocal.rollback(root, stage, dir);
+                    }
+                    if (!legacy.equals(prefs.getString(LOCAL_ONLY, null))) {
+                        phase = "rollback-dialer";
+                        run(context, RestoreFiles.rollback(legacy), 120000);
+                    }
+                    phase = "rollback-receipt";
+                    journal.finishLegacy(legacy);
+                    RootExecutor.run(context, RestoreFiles.cleanup(legacy), 120000);
+                    remove(stage);
+                }
+                prefs.edit().remove(PENDING).remove(LOCAL_ONLY).remove(ROLLBACK).remove(FAILURE).apply();
+            }
+            phase = "restore-settings";
+            replay(prefs, journal);
+            if (!journal.pending()) return true;
+            phase = "rollback-journal";
+            RestoreJournal.Entry entry = journal.read();
+            String id = entry.id;
             File stage = new File(root, ".restore-" + id);
-            for (String dir : DIRS) {
-                phase = "rollback-" + dir;
-                RestoreLocal.rollback(root, stage, dir);
+            boolean published = id.equals(journal.publishedId());
+            if (!published) {
+                for (String dir : DIRS) {
+                    phase = "rollback-" + dir;
+                    RestoreLocal.rollback(root, stage, dir);
+                }
+                if (!entry.local) {
+                    phase = "rollback-dialer";
+                    run(context, RestoreFiles.rollback(id), 120000);
+                }
             }
-            if (!id.equals(prefs.getString(LOCAL_ONLY, null))) {
-                phase = "rollback-dialer";
-                run(context, RestoreFiles.rollback(id), 120000);
-            }
-            phase = "rollback-settings";
-            if (!prefs.edit().remove(PENDING).remove(LOCAL_ONLY).remove(ROLLBACK).commit()) {
-                prefs.edit().putString(PENDING, id).apply();
-                throw new IOException();
-            }
+            phase = "journal-finish";
+            journal.finish(id);
+            prefs.edit().remove(ROLLBACK).apply();
             RootExecutor.run(context, RestoreFiles.cleanup(id), 120000);
             remove(stage);
             return true;
@@ -177,7 +233,11 @@ final class LibraryBackup {
     }
 
     void discard() {
-        if (!id.equals(prefs.getString(PENDING, null))) remove(stage);
+        RestoreJournal journal = new RestoreJournal(root);
+        try {
+            if (journal.pending() && id.equals(journal.read().id)) return;
+        } catch (IOException unknown) { return; }
+        remove(stage);
     }
 
     private static void remove(File file) {

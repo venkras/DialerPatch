@@ -9,6 +9,28 @@ final class RestoreSmoke {
 
     static void run(Path tmp) throws Exception {
         Path live = Files.createDirectory(tmp.resolve("library"));
+        RestoreJournal journal = new RestoreJournal(live.toFile());
+        journal.begin(ID);
+        assert new RestoreJournal(live.toFile()).read().local;
+        try {
+            journal.begin(UUID.randomUUID().toString());
+            throw new AssertionError("Replaced an active restore");
+        } catch (IOException expected) { }
+        journal.beforeDialer(ID);
+        assert !journal.read().local;
+        assert journal.publishedId() == null;
+        Map<String, Object> prefs = Map.of("pad_label_звук.wav", "Мой звук", "pad_local", true);
+        journal.publish(ID, prefs);
+        RestoreJournal restarted = new RestoreJournal(live.toFile());
+        assert restarted.publishedId().equals(restarted.read().id);
+        assert restarted.settings().equals(prefs);
+        restarted.finish(ID);
+        assert !journal.pending();
+        assert journal.settings().equals(prefs);
+        journal.clearSnapshot();
+        journal.finishLegacy(ID);
+        assert restarted.legacyDone(ID);
+        assert !restarted.legacyDone(UUID.randomUUID().toString());
         Path stage = Files.createDirectory(live.resolve(".restore-" + ID));
         Path track = Files.createDirectory(live.resolve("pad")).resolve("звук.wav");
         Path incoming = Files.createDirectory(stage.resolve("pad")).resolve("звук.wav");

@@ -92,16 +92,21 @@ final class LibraryArchive {
         throw new IOException();
     }
 
-    static void write(File root, Map<String, ?> settings, OutputStream dest) throws Exception {
-        Properties p = new Properties(), index = new Properties();
+    static byte[] encodeSettings(Map<String, ?> settings) throws IOException {
+        Properties p = new Properties();
         for (Map.Entry<String, ?> item : settings.entrySet()) {
             String key = item.getKey();
             if (!managed(key)) continue;
             validate(key, item.getValue());
             p.setProperty(key, item.getValue().toString());
         }
+        return encode(p);
+    }
+
+    static void write(File root, Map<String, ?> settings, OutputStream dest) throws Exception {
+        Properties index = new Properties();
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        byte[] raw = encode(p);
+        byte[] raw = encodeSettings(settings);
         long left = LIMIT - raw.length;
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(dest))) {
             zip.putNextEntry(new ZipEntry(SETTINGS));
@@ -170,6 +175,15 @@ final class LibraryArchive {
             }
         }
         if (settings == null || !hashes.equals(expected)) throw new IOException();
+        return settingsMap(settings);
+    }
+
+    static Map<String, Object> decodeSettings(byte[] raw) throws IOException {
+        if (raw.length > SETTINGS_LIMIT) throw new IOException();
+        return settingsMap(decode(raw));
+    }
+
+    private static Map<String, Object> settingsMap(Properties settings) throws IOException {
         Map<String, Object> values = new HashMap<>();
         for (String key : settings.stringPropertyNames()) {
             String text = settings.getProperty(key);

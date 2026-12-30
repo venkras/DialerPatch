@@ -23,7 +23,7 @@ final class ClipStore {
                 return R.string.clip_changed;
             }
             SharedPreferences prefs = context.getSharedPreferences("settings", 0);
-            if (prefs.contains(LibraryBackup.PENDING)) return R.string.restore_recovery;
+            if (LibraryBackup.pending(context)) return R.string.restore_recovery;
             File dir = source.getParentFile();
             String name = replace ? source.getName() : MainActivity.sanitizeName(copyLabel) + ".wav";
             if (!FileOperations.padName(name)) return R.string.pad_empty_name;
