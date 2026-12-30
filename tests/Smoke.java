@@ -60,6 +60,7 @@ public class Smoke {
         assert ReleaseVersion.compare("v3.0.0-rc.1", "3.0.0") < 0;
         RestoreSmoke.run(dir);
         ProtocolSmoke.run();
+        PlaybackSmoke.run(dir, file);
         System.out.println("WAV, ZIP, queue and version checks passed");
     }
 }

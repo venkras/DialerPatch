@@ -130,6 +130,7 @@ final class WavFile {
             byte[] buffer = new byte[65536];
             long remaining = bytes;
             while (remaining > 0) {
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
                 int read = source.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                 if (read <= 0) {
                     throw new java.io.EOFException();

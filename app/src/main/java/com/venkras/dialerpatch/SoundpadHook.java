@@ -29,7 +29,6 @@ public class SoundpadHook {
     private static final String CMD_SEEK = "__seek__:";
     private static final String CMD_PLAY = "__play__:";
 
-    private static final Object LOCK = new Object();
 
     private static final Object CAPTURE_LOCK = new Object();
     private static volatile Object player;
@@ -44,33 +43,17 @@ public class SoundpadHook {
     private static File stateFile;
     private static File tmpDir;
 
-    private static Future<?> currentFuture;
-    private static Object currentHandle;
-    private static Object playbackPlayer;
-    private static String currentName;
-    private static File currentTemp;
-    private static long currentBaseMs;
-    private static long currentStartElapsed;
-    private static long currentDurationMs;
-    private static long currentPositionMs;
-    private static long currentStartWall;
-    private static boolean currentActive;
-    private static boolean currentPlaying;
-    private static boolean currentPaused;
-
-    private static long seq;
+    private static PadPlayback audio;
+    private static PadProtocol.Command waiting;
+    private static volatile long lastEmoji;
+    private static long seenEmoji;
+    private static final ArrayBlockingQueue<Boolean> signals = new ArrayBlockingQueue<>(1);
     private static long lastStateWrite;
     private static boolean lastReady;
     private static SoundpadCalls.Interval interval;
     private static final PadProtocol.Receiver protocol = new PadProtocol.Receiver();
-    private static volatile CommandWatch watcher;
+    static void callChanged() { signals.offer(false); }
 
-    static void callChanged() {
-        CommandWatch w = watcher;
-        if (w != null) w.wake.offer(false);
-    }
-
-    private static long lastNotReadyLog;
     private static boolean loggedIcd;
     private static Class<?> playerType;
     private static final java.util.Set<String> SLOW = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -125,6 +108,11 @@ public class SoundpadHook {
             log("install error: " + t);
             return;
         }
+        audio = new PadPlayback(new DialerAudio(), java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread worker = new Thread(r, "DialerPatch-prepare");
+            worker.setDaemon(true);
+            return worker;
+        }), soundsDir, tmpDir);
         SoundpadCalls.install(lpparam.classLoader);
         Thread th = new Thread(new Runnable() {
             @Override
@@ -219,9 +207,8 @@ public class SoundpadHook {
                 try {
                     if (PlaybackUtils.sonicBranch(p.thisObject)
                             && PlaybackUtils.findDirectField(p.thisObject, playerType) != null) {
-                        long start = SystemClock.elapsedRealtime();
-                        stopForEmoji();
-                        logSlow("emoji", start);
+                        lastEmoji = SystemClock.elapsedRealtimeNanos();
+                        signals.offer(false);
                     }
                 } catch (Throwable t) {
                     log("emoji stop: " + t.getClass().getSimpleName());
@@ -249,7 +236,6 @@ public class SoundpadHook {
 
     // Both cmd and state are published by rename. Watch their parent across replacements.
     private static final class CommandWatch extends FileObserver {
-        private final ArrayBlockingQueue<Boolean> wake = new ArrayBlockingQueue<>(1);
         private volatile long lastEvent = -1;
         private boolean reported;
 
@@ -261,21 +247,21 @@ public class SoundpadHook {
         @Override public void onEvent(int event, String path) {
             if ((event & (DELETE_SELF | MOVE_SELF)) != 0) {
                 lastEvent = -1;
-                wake.offer(true);
+                signals.offer(true);
             } else if ((event & MOVED_TO) != 0) {
                 // Our own state heartbeat proves the watch works, even before the first command.
                 if ("state".equals(path) || "cmd".equals(path)) {
                     lastEvent = SystemClock.elapsedRealtime();
-                    if ("cmd".equals(path)) wake.offer(true);
+                    if ("cmd".equals(path)) signals.offer(true);
                 }
             }
         }
 
-        void awaitCommand(boolean active) throws InterruptedException {
+        void awaitCommand(long delay) throws InterruptedException {
             long seen = lastEvent;
             boolean healthy = seen >= 0 && SystemClock.elapsedRealtime() - seen < 8000;
             HookReport.observer(healthy ? (reported ? 2 : 1) : 3);
-            if (Boolean.TRUE.equals(wake.poll(!active && healthy ? 1000 : 250, TimeUnit.MILLISECONDS))
+            if (Boolean.TRUE.equals(signals.poll(healthy ? delay : Math.min(delay, 250), TimeUnit.MILLISECONDS))
                     && !reported && lastEvent >= 0) {
                 reported = true;
                 HookReport.observer(2);
@@ -295,107 +281,87 @@ public class SoundpadHook {
             log("command watch unavailable, polling: " + t.getClass().getSimpleName());
         }
         try {
-            watcher = watch;
             consumeCommands(watch);
         } finally {
-            watcher = null;
             if (watch != null) {
                 try { watch.stopWatching(); } catch (Throwable ignored) {}
             }
         }
     }
 
+    // All playback, acknowledgements and state publication belong to this loop.
     private static void consumeCommands(CommandWatch watch) {
         File cmd = new File(soundsDir, "cmd");
         while (true) {
             try {
-                boolean active;
-                synchronized (LOCK) {
-                    active = currentActive || currentPlaying || currentPaused;
-                }
-                if (watch == null) Thread.sleep(250);
-                else watch.awaitCommand(active);
-                synchronized (LOCK) {
-                    updateLocked();
-                }
+                boolean changed = updateSession();
+                PadPlayback.Phase before = audio.phase();
                 if (cmd.exists()) {
                     File claimed = File.createTempFile(".cmd-", ".read", soundsDir);
                     try {
                         if (cmd.renameTo(claimed)) {
-                            long start = SystemClock.elapsedRealtime();
                             handle(claimed);
-                            logSlow("command", start);
+                            changed = true;
                         }
                     } finally {
                         claimed.delete();
                     }
                 }
-            } catch (InterruptedException e) {
+                changed |= updateSession();
+                audio.advance(SystemClock.elapsedRealtime(), System.currentTimeMillis());
+                changed |= updateSession();
+                if (before != audio.phase() && audio.phase() == PadPlayback.Phase.ERROR)
+                    log("audio start failed or timed out");
+                if (waiting != null && !audio.starting() && !audio.stopping()) {
+                    protocol.finish(waiting, audio.phase() != PadPlayback.Phase.ERROR);
+                    waiting = null;
+                    changed = true;
+                }
+                writeState(changed || before != audio.phase());
+                long delay = audio.delay(SystemClock.elapsedRealtime());
+                if (watch != null) watch.awaitCommand(delay);
+                else signals.poll(Math.min(delay, 250), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
                 return;
-            } catch (Throwable t) {
-                log("loop error: " + t.getClass().getSimpleName());
+            } catch (Throwable failure) {
+                log("loop error: " + failure.getClass().getSimpleName());
+                try {
+                    audio.fail(SystemClock.elapsedRealtime());
+                    signals.poll(100, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
             }
         }
     }
 
-    private static void updateLocked() {
+    private static boolean updateSession() {
         SoundpadCalls.Interval next = SoundpadCalls.current();
         boolean changed = next != interval;
         if (changed) {
             interval = next;
+            waiting = null;
             protocol.changeCall(next != null);
-            if (currentActive || currentName != null) {
-                // A shared player may already belong to another call. Stop only our handle.
-                playbackPlayer = null;
-                stopLocked(true, true);
-            }
+            audio.reset(next != null, SystemClock.elapsedRealtime());
             synchronized (CAPTURE_LOCK) {
                 retainAudio = next != null;
                 storeAudio(idlePlayer.get(), idleOwner.get());
             }
             log(next == null ? "call inactive" : "call active");
         }
-        if (currentActive && currentPlaying) {
-            long pos = positionLocked();
-            if (!resolveHandleLocked()) {
-                log("audio start failed or timed out");
-                stopLocked(true, true);
-            } else if (currentDurationMs > 0 && pos >= currentDurationMs && currentHandle != null) {
-                currentPositionMs = currentDurationMs;
-                currentPlaying = false;
-                currentActive = false;
-                currentFuture = null;
-                currentHandle = null;
-                playbackPlayer = null;
-                if (currentTemp != null) currentTemp.delete();
-                currentTemp = null;
+        long emoji = lastEmoji;
+        if (emoji != seenEmoji) {
+            seenEmoji = emoji;
+            if (audio.active()) {
+                audio.stop(SystemClock.elapsedRealtime());
+                if (waiting != null) protocol.finish(waiting, false);
+                waiting = null;
+                changed = true;
+                log("stopped for emoji");
             }
         }
-        writeStateLocked(changed);
-    }
-
-    private static boolean resolveHandleLocked() {
-        Future<?> f = currentFuture;
-        if (currentHandle != null) return true;
-        if (f == null || f.isCancelled()) return false;
-        if (!f.isDone()) return SystemClock.elapsedRealtime() - currentStartElapsed < 10000;
-        try {
-            currentHandle = f.get();
-            return currentHandle != null;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static long positionLocked() {
-        if (!currentActive || !currentPlaying) {
-            return currentPositionMs;
-        }
-        long pos = currentBaseMs + (SystemClock.elapsedRealtime() - currentStartElapsed);
-        if (currentDurationMs > 0) {
-            pos = Math.min(pos, currentDurationMs);
-        }
-        return Math.max(currentBaseMs, pos);
+        return changed;
     }
 
     private static void handle(File cmd) throws Exception {
@@ -405,262 +371,86 @@ public class SoundpadHook {
             line = r.readLine();
             if (line == null || r.readLine() != null) return;
         }
+        if (interval == null || interval != SoundpadCalls.current()) return;
         boolean modern = line.startsWith(PadProtocol.PREFIX);
         PadProtocol.Command request = modern ? PadProtocol.Command.parse(line) : null;
-        if (modern && request == null) return;
-        synchronized (LOCK) {
-            if (interval == null || interval != SoundpadCalls.current()) {
-                updateLocked();
-                return;
-            }
-            if (request == null) {
-                // Older clients have no request ID or monotonic timestamp.
-                long age = System.currentTimeMillis() - cmd.lastModified();
-                if (age < -2000 || age > 10000 || cmd.lastModified() < interval.since) return;
-            } else if (!protocol.begin(request, SystemClock.elapsedRealtimeNanos())) {
-                writeStateLocked(true);
-                return;
-            }
-            boolean ok = false;
-            String text = request == null ? line.trim() : request.text;
-            try {
-                if (request != null) writeStateLocked(true);
-                if (interval != SoundpadCalls.current()) return;
-                ok = executeLocked(text, request == null);
-                if (request == null && ok && (text.startsWith(CMD_PLAY) || text.startsWith("pad_"))) {
-                    protocol.track = SystemClock.elapsedRealtimeNanos();
-                }
-            } finally {
-                if (request != null) protocol.finish(request, ok);
-                if (!currentActive) protocol.track = 0;
-                if (interval != SoundpadCalls.current()) updateLocked();
-                else writeStateLocked(true);
-            }
+        if (modern) {
+            if (request == null || !protocol.begin(request, SystemClock.elapsedRealtimeNanos())) return;
+        } else {
+            long age = System.currentTimeMillis() - cmd.lastModified();
+            if (age < -2000 || age > 10000 || cmd.lastModified() < interval.since) return;
         }
-    }
-
-    private static boolean executeLocked(String command, boolean legacy) {
-        if (CMD_STOP.equals(command)) {
-            stopLocked(true, true);
-            log("stop");
-            return true;
-        }
-        if (CMD_PAUSE.equals(command)) {
-            if (!legacy && currentPaused) return true;
-            if (!pauseLocked()) return false;
-            log("pause at " + currentPositionMs + "ms");
-            return true;
-        }
-        if (CMD_RESUME.equals(command)) {
-            if (!legacy && currentPlaying) return true;
-            if (!resumeLocked()) return false;
-            log("resume at " + currentPositionMs + "ms");
-            return true;
-        }
-        if (command.startsWith(CMD_SEEK)) {
-            long ms;
-            try { ms = Long.parseLong(command.substring(CMD_SEEK.length()).trim()); }
-            catch (NumberFormatException invalid) { return false; }
-            if (!seekLocked(ms)) return false;
-            log("seek to " + ms + "ms");
-            return true;
-        }
-        if (!legacy && !command.startsWith(CMD_PLAY)) return false;
-        String name = command.startsWith(CMD_PLAY) ? command.substring(CMD_PLAY.length()) : command;
-        name = name.trim();
-        return validName(name) && playLocked(name, 0);
-    }
-
-    private static boolean validName(String name) {
-        return FileOperations.padName(name);
-    }
-
-    private static boolean playLocked(String name, long fromMs) {
-        if (interval == null || interval != SoundpadCalls.current()) return false;
-        Object ic = resolveIcd();
-        if (ic == null) {
-            notReady("icd not captured yet");
-            return false;
-        }
-        File original = new File(soundsDir, name);
-        if (!original.isFile()) {
-            log("missing audio");
-            return false;
-        }
-
-        long duration = durationMs(original);
-        if (duration <= 0) {
-            log("duration unavailable");
-            return false;
-        }
-        long start = Math.max(0, fromMs);
-        if (duration > 0 && start >= duration) {
-            start = Math.max(0, duration - 200);
-        }
-        File source = original;
-        File temp = null;
-        if (start > 0) {
-            File candidate = new File(tmpDir, "trim_" + (++seq) + ".wav");
-            long beforeTrim = SystemClock.elapsedRealtime();
-            File trimmed = WavFile.trim(original, start, candidate);
-            logSlow("trim", beforeTrim);
-            if (trimmed != null) {
-                source = trimmed;
-                temp = trimmed;
-            } else {
-                log("cannot trim audio");
-                return false;
-            }
-        }
+        waiting = null;
+        String text = modern ? request.text : line.trim();
+        long now = SystemClock.elapsedRealtime();
+        boolean ok = false;
         try {
-            Object selected;
-            synchronized (CAPTURE_LOCK) {
-                if (ic != icd || interval != SoundpadCalls.current()) {
-                    if (temp != null) temp.delete();
-                    return false;
-                }
-                selected = player;
+            if (modern && request.id <= lastEmoji && !CMD_STOP.equals(text)) return;
+            if (CMD_STOP.equals(text)) {
+                audio.stop(now);
+                log("stop");
+                ok = true;
+            } else if (CMD_PAUSE.equals(text)) {
+                ok = (modern && audio.paused()) || audio.pause(now);
+                if (ok) log("pause at " + audio.position(now) + "ms");
+            } else if (CMD_RESUME.equals(text)) {
+                ok = (modern && audio.playing()) || audio.resume(now);
+                if (ok) log("resume at " + audio.position(now) + "ms");
+            } else if (text.startsWith(CMD_SEEK)) {
+                long ms;
+                try { ms = Long.parseLong(text.substring(CMD_SEEK.length()).trim()); }
+                catch (NumberFormatException invalid) { return; }
+                ok = audio.seek(ms, now);
+                if (ok) log("seek to " + ms + "ms");
+            } else if (!modern || text.startsWith(CMD_PLAY)) {
+                String name = text.startsWith(CMD_PLAY) ? text.substring(CMD_PLAY.length()).trim() : text;
+                ok = audio.play(name, now);
+                if (ok) protocol.track = modern ? request.id : SystemClock.elapsedRealtimeNanos();
             }
-            stopLocked(true, true);
-            if (selected != null && selected == player && ic == icd && interval == SoundpadCalls.current()) {
-                InterruptHook.cancelCurrent(selected);
-                sleep(180);
+        } finally {
+            if (modern) {
+                if (ok && (audio.starting() || audio.stopping())) waiting = request;
+                else protocol.finish(request, ok);
             }
-            if (ic != icd || interval != SoundpadCalls.current()) {
-                if (temp != null) temp.delete();
-                return false;
-            }
-            Object result = playMethod.invoke(ic, source.getAbsolutePath());
-            if (!(result instanceof Future)) throw new IllegalStateException("No playback future");
-            currentFuture = (Future<?>) result;
-            playbackPlayer = selected;
-            currentHandle = null;
-            currentName = name;
-            currentTemp = temp;
-            currentBaseMs = start;
-            currentStartElapsed = SystemClock.elapsedRealtime();
-            currentStartWall = System.currentTimeMillis();
-            currentDurationMs = duration;
-            currentPositionMs = start;
-            currentActive = true;
-            currentPlaying = true;
-            currentPaused = false;
+        }
+    }
+
+    private static final class DialerAudio implements PadPlayback.Backend {
+        @Override public long duration(File source) { return durationMs(source); }
+        @Override public void wake() { signals.offer(false); }
+
+        @Override public boolean current() {
+            return interval != null && interval == SoundpadCalls.current() && lastEmoji == seenEmoji;
+        }
+
+        @Override public boolean interruptEmoji() {
+            Object selected = player;
+            return selected != null && current() && selected == player && InterruptHook.cancelCurrent(selected);
+        }
+
+        @Override public Future<?> start(File source) throws Exception {
+            Object owner = resolveIcd();
+            if (owner == null || owner != icd || !current()) return null;
+            Object result = playMethod.invoke(owner, source.getAbsolutePath());
+            if (!(result instanceof Future)) return null;
             log("play");
-            return true;
-        } catch (Throwable t) {
-            if (temp != null) {
-                temp.delete();
-            }
-            log("play error: " + t.getClass().getSimpleName());
-            return false;
+            return (Future<?>) result;
         }
-    }
 
-    private static boolean pauseLocked() {
-        if (!currentActive || !currentPlaying) {
-            return false;
+        @Override public boolean stopHandle(Object handle) {
+            boolean ok = PlaybackUtils.stopHandle(handle);
+            if (!ok) log("cannot stop playback handle");
+            return ok;
         }
-        if (!canTrimLocked()) return false;
-        long pos = positionLocked();
-        stopLocked(true, false);
-        currentPositionMs = pos;
-        currentActive = true;
-        currentPlaying = false;
-        currentPaused = true;
-        return true;
-    }
-
-    private static boolean resumeLocked() {
-        if (!currentActive || !currentPaused || currentName == null) {
-            return false;
-        }
-        return playLocked(currentName, currentPositionMs);
-    }
-
-    private static boolean canTrimLocked() {
-        return currentName != null && WavFile.read(new File(soundsDir, currentName)) != null;
-    }
-
-    private static boolean seekLocked(long ms) {
-        if (!currentActive || currentName == null) {
-            return false;
-        }
-        long pos = Math.max(0, ms);
-        if (currentDurationMs > 0) {
-            pos = Math.min(pos, Math.max(0, currentDurationMs - 100));
-        }
-        if (!canTrimLocked()) return false;
-        if (currentPaused) {
-            currentPositionMs = pos;
-            return true;
-        }
-        return playLocked(currentName, pos);
-    }
-
-    private static void stopLocked(boolean deleteTemp, boolean clearName) {
-        long beforeStop = SystemClock.elapsedRealtime();
-        Object selected = playbackPlayer;
-        playbackPlayer = null;
-        Future<?> future = currentFuture;
-        Object handle = currentHandle;
-        File temp = currentTemp;
-        currentFuture = null;
-        currentHandle = null;
-        currentTemp = null;
-
-        if (future != null && !future.isDone()) {
-            // Give playback a moment to publish its handle, otherwise the
-            // future is cancelled before we can stop the audio it started.
-            waitDone(future, 350);
-        }
-        if (handle == null && future != null && future.isDone() && !future.isCancelled()) {
-            try {
-                handle = future.get();
-            } catch (Throwable ignored) {
-            }
-        }
-        boolean stopped = handle != null && PlaybackUtils.stopHandle(handle);
-        if (!stopped && future != null && !future.isDone()) {
-            future.cancel(true);
-            waitDone(future, 300);
-        }
-        if (stopped) {
-            sleep(120);
-        } else if (selected != null && selected == player && currentActive) {
-            InterruptHook.cancelCurrent(selected);
-            sleep(120);
-        }
-        if (deleteTemp && temp != null) {
-            temp.delete();
-        }
-        currentActive = false;
-        currentPlaying = false;
-        currentPaused = false;
-        if (clearName) {
-            currentName = null;
-            currentPositionMs = 0;
-            currentDurationMs = 0;
-            currentStartWall = 0;
-        }
-        logSlow("stop", beforeStop);
-    }
-
-    private static void stopForEmoji() {
-        synchronized (LOCK) {
-            if (!currentActive) {
-                return;
-            }
-            stopLocked(true, true);
-            writeStateLocked(true);
-        }
-        log("stopped for emoji");
     }
 
     private static Object resolveIcd() {
+        Object owner = icd;
+        Object selected = player;
+        if (owner != null || selected == null || icdClass == null) return owner;
+        Object linked = PlaybackUtils.findNestedField(selected, icdClass);
         synchronized (CAPTURE_LOCK) {
-            if (icd == null && player != null && icdClass != null) {
-                storeAudio(player, PlaybackUtils.findNestedField(player, icdClass));
-            }
+            if (icd == null && selected == player && retainAudio) storeAudio(selected, linked);
             return icd;
         }
     }
@@ -687,54 +477,31 @@ public class SoundpadHook {
         return 0;
     }
 
-    private static void waitDone(Future<?> f, long timeoutMs) {
-        long end = SystemClock.elapsedRealtime() + timeoutMs;
-        while (!f.isDone() && SystemClock.elapsedRealtime() < end) {
-            sleep(20);
-        }
-    }
-
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private static void notReady(String why) {
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastNotReadyLog > 5000) {
-            lastNotReadyLog = now;
-            log("not ready: " + why);
-        }
-    }
-
-    private static void writeStateLocked(boolean force) {
+    private static void writeState(boolean force) {
         if (stateFile == null) {
             return;
         }
         long now = System.currentTimeMillis();
         long tick = SystemClock.elapsedRealtime();
-        long minGap = (currentActive || currentPlaying || currentPaused) ? 400 : lastReady ? 1000 : 5000;
+        long minGap = audio.active() ? 400 : lastReady ? 1000 : 5000;
         boolean connected = interval != null && interval == SoundpadCalls.current();
         if (!force && lastStateWrite != 0 && tick - lastStateWrite < minGap
                 && lastReady == (connected && icd != null)) {
             return;
         }
-        long pos = positionLocked();
+        long pos = audio.position(tick);
         StringBuilder sb = new StringBuilder(192);
         boolean ready = connected && resolveIcd() != null;
-        if (!currentActive) protocol.track = 0;
+        if (!audio.active()) protocol.track = 0;
         sb.append(protocol.state(tick));
         sb.append("ready=").append(ready ? 1 : 0).append('\n');
-        sb.append("active=").append(currentActive ? 1 : 0).append('\n');
-        sb.append("playing=").append(currentPlaying ? 1 : 0).append('\n');
-        sb.append("paused=").append(currentPaused ? 1 : 0).append('\n');
-        sb.append("name=").append(currentName == null ? "" : currentName).append('\n');
+        sb.append("active=").append(audio.active() ? 1 : 0).append('\n');
+        sb.append("playing=").append(audio.playing() ? 1 : 0).append('\n');
+        sb.append("paused=").append(audio.paused() ? 1 : 0).append('\n');
+        sb.append("name=").append(audio.name == null ? "" : audio.name).append('\n');
         sb.append("pos=").append(pos).append('\n');
-        sb.append("dur=").append(currentDurationMs).append('\n');
-        sb.append("start=").append(currentStartWall).append('\n');
+        sb.append("dur=").append(audio.duration).append('\n');
+        sb.append("start=").append(audio.startWall).append('\n');
         sb.append("updated=").append(now).append('\n');
         File temp = null;
         try {
