@@ -209,5 +209,4 @@
     <string name="settings_local_active">Настройки · Сохраняются в локальном файле</string>
     <string name="settings_local_failed">Настройки · Ошибка локального сохранения. Проверьте свободное место и создайте ZIP-копию.</string>
     <string name="command_rejected">Звонилке не удалось выполнить команду саундпада.</string>
-    <string name="diag_protocol">\nПротокол саундпада · v%1$d</string>
 </resources>

@@ -51,9 +51,6 @@ final class DiagnosticReport {
                 : android.os.SystemClock.elapsedRealtime() - wire.elapsed;
         text.append(c.getString(R.string.diag_link, c.getString(age >= -1000 && age <= 12000
             ? R.string.diag_recent : R.string.diag_no_link)));
-        if (age >= -1000 && age <= 12000) {
-            text.append(c.getString(R.string.diag_protocol, wire == null ? 1 : 2));
-        }
         long installed = number(p, "installed");
         long updated = 0;
         for (String pkg : new String[]{c.getPackageName(), "com.google.android.dialer"}) {
