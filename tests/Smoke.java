@@ -58,6 +58,7 @@ public class Smoke {
         assert sent.equals(List.of("__stop__", "__play__:b"));
         assert ReleaseVersion.compare("V3.0.0", "2.3.0") > 0;
         assert ReleaseVersion.compare("v3.0.0-rc.1", "3.0.0") < 0;
+        RestoreSmoke.run(dir);
         System.out.println("WAV, ZIP, queue and version checks passed");
     }
 }

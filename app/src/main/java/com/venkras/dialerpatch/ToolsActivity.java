@@ -72,7 +72,7 @@ public final class ToolsActivity extends AppCompatActivity {
                 cancel();
                 if (action == IMPORT) return R.string.backup_invalid;
                 if (action == R.id.restore_backup) {
-                    return app.getSharedPreferences("settings", 0).contains("restore_pending")
+                    return app.getSharedPreferences("settings", 0).contains(LibraryBackup.PENDING)
                         ? R.string.restore_recovery : R.string.restore_failed;
                 }
                 return action == R.id.diag_refresh ? R.string.diag_unknown : R.string.backup_failed;
@@ -158,12 +158,16 @@ public final class ToolsActivity extends AppCompatActivity {
                 .setPositiveButton(R.string.restore_replace, (d, w) -> jobs.start(this, R.id.restore_backup, null))
                 .setNegativeButton(R.string.cancel, (d, w) -> jobs.cancel())
                 .setOnCancelListener(d -> jobs.cancel()).show();
-        } else if (message == R.string.restore_success) {
-            new MaterialAlertDialogBuilder(this).setMessage(message).setCancelable(false)
+        } else if (message == R.string.restore_success || message == R.string.restore_recovery) {
+            String notice = getString(message);
+            if (message == R.string.restore_recovery) notice += "\n\n" + LibraryBackup.details(this);
+            new MaterialAlertDialogBuilder(this).setMessage(notice).setCancelable(false)
                 .setPositiveButton(android.R.string.ok, (d, w) -> startActivity(new Intent(this, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK))).show();
         } else if (message != R.string.restore_confirm) {
-            new MaterialAlertDialogBuilder(this).setMessage(message)
+            String description = getString(message);
+            if (message == R.string.restore_failed) description += "\n\n" + LibraryBackup.details(this);
+            new MaterialAlertDialogBuilder(this).setMessage(description)
                 .setPositiveButton(android.R.string.ok, null)
                 .setOnDismissListener(d -> {
                     if (!isChangingConfigurations() && !isFinishing()) jobs.result.setValue(IDLE);

@@ -183,7 +183,7 @@ public final class ClipActivity extends AppCompatActivity {
                 if (!session.source.equals(session.pcm)) {
                     findViewById(R.id.clip_replace).setVisibility(View.GONE);
                     ((TextView) findViewById(R.id.clip_hint)).setText(
-                        getString(R.string.clip_hint) + "\n" + getString(R.string.clip_converted));
+                        getString(R.string.clip_hint_pair, getString(R.string.clip_hint), getString(R.string.clip_converted)));
                 }
                 wave.bind(session.peaks, session.info.durationMs(), this::change,
                     (start, end, cursor) -> {
@@ -348,7 +348,7 @@ public final class ClipActivity extends AppCompatActivity {
         long max = part == 1 ? session.end - 1 : part == 2 ? session.info.durationMs() : session.end;
         EditText input = new TextInputEditText(this);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        input.setText(Long.toString(part == 1 ? session.start : part == 2 ? session.end : session.cursor));
+        input.setText(getString(R.string.clip_milliseconds, part == 1 ? session.start : part == 2 ? session.end : session.cursor));
         input.selectAll();
         prompt(input, getString(R.string.clip_input, min, max), value -> {
             try {

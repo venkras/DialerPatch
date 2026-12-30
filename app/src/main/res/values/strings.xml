@@ -200,4 +200,10 @@
     <string name="clip_sync_failed">Could not save the dialer copy. Check root access and available space.</string>
     <string name="clip_saved">Sound saved</string>
     <string name="clip_converted">This format is saved as a new WAV file. The original will stay intact.</string>
+    <string name="restore_pending_code">Rollback pending · %1$s</string>
+    <string name="restore_last_error">Last restore failure · %1$s</string>
+    <string name="restore_retry">Retry</string>
+    <string name="restore_rolling_back">Restoring the previous library…</string>
+    <string name="clip_hint_pair">%1$s\n%2$s</string>
+    <string name="clip_milliseconds">%1$d</string>
 </resources>

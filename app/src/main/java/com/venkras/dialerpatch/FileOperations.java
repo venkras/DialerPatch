@@ -33,7 +33,7 @@ final class FileOperations {
     }
 
     static String directory() {
-        return "set -e; umask 077; D=" + DIR + "; U=$(stat -c %u:%g " + FILES + "); "
+        return "set -e; umask 077; D=" + quote(DIR) + "; U=$(stat -c %u:%g " + quote(FILES) + "); "
             + "mkdir -p \"$D\"; chown \"$U\" \"$D\"; chmod 700 \"$D\"; restorecon \"$D\" || exit "
             + CONTEXT_ERROR + "; test \"$(stat -c %u:%g:%a \"$D\")\" = \"$U:700\"; ";
     }

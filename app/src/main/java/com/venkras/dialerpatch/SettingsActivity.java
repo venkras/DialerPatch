@@ -448,9 +448,8 @@ public class SettingsActivity extends AppCompatActivity {
                     return;
                 }
                 checkingUpdates = false;
-                MaterialButton check = findViewById(R.id.check_updates);
-                check.setEnabled(true);
-                check.setText(getString(R.string.check_for_updates));
+                button.setEnabled(true);
+                button.setText(R.string.check_for_updates);
                 if (failure != null) {
                     showUpdateError(failure);
                 } else if (ReleaseVersion.compare(foundTag, versionName()) > 0) {

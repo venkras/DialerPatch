@@ -10,7 +10,11 @@ import java.util.UUID;
 
 /** Run on FILE_WRITES. A pending ID survives process death between directory swaps. */
 final class LibraryBackup {
-    private static final String PENDING = "restore_pending";
+    // A missing phase flag means RC1, where a dialer swap may already have started.
+    private static final String LOCAL_ONLY = "restore_local_id";
+    private static final String FAILURE = "restore_failure";
+    private static final String ROLLBACK = "rollback_failure";
+    static final String PENDING = "restore_pending";
     private static final String[] DIRS = {"pad", "sounds"};
     private final String id = UUID.randomUUID().toString();
     private final File stage;
@@ -71,33 +75,66 @@ final class LibraryBackup {
         }
     }
 
+    static String details(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("settings", 0);
+        String error = prefs.getString(FAILURE, "");
+        String rollback = prefs.getString(ROLLBACK, "");
+        if (!rollback.isEmpty()) error += (error.isEmpty() ? "" : " / ") + rollback;
+        if (error.isEmpty() && !prefs.contains(PENDING)) return "";
+        return context.getString(prefs.contains(PENDING) ? R.string.restore_pending_code
+            : R.string.restore_last_error, error);
+    }
+
+    private static final class RootFailure extends IOException {
+        RootFailure(String safeReason) { super(safeReason); }
+    }
+
+    private static void run(Context context, String command, long timeout) throws IOException {
+        RootExecutor.Result result = RootExecutor.run(context, command, timeout);
+        if (result.error != null) throw new RootFailure(result.error);
+    }
+
+    private static void record(SharedPreferences prefs, String key, String phase, Exception error) {
+        // Only RootExecutor's fixed messages and class names. Filesystem errors can include paths.
+        String reason = error instanceof RootFailure ? error.getMessage() : error.getClass().getSimpleName();
+        String summary = phase + " · " + reason;
+        prefs.edit().putString(key, summary).apply();
+        android.util.Log.w("DialerPatchApp", summary);
+    }
+
     void restore() throws Exception {
         if (values == null || prefs.contains(PENDING)) throw new IOException();
         Map<String, ?> before = prefs.getAll();
         boolean prepared = false;
+        String phase = "prepare";
         try {
             String cmd = RestoreFiles.prepare(id, stage, values);
-            if (RootExecutor.run(app, cmd, 180000).error != null) throw new IOException();
+            run(app, cmd, 180000);
             prepared = true;
-            if (!prefs.edit().putString(PENDING, id).commit()) throw new IOException();
+            phase = "journal";
+            if (!prefs.edit().putString(PENDING, id).putString(LOCAL_ONLY, id).commit()) throw new IOException();
             for (String dir : DIRS) {
-                File current = new File(root, dir);
-                if (Files.isSymbolicLink(current.toPath())) throw new IOException();
-                if (!current.isDirectory() && !current.mkdir()) throw new IOException();
-                Files.move(current.toPath(), new File(stage, "old-" + dir).toPath());
-                Files.move(new File(stage, dir).toPath(), current.toPath());
+                phase = "local-" + dir;
+                RestoreLocal.swap(root, stage, dir);
             }
-            if (RootExecutor.run(app, RestoreFiles.swap(id), 120000).error != null) throw new IOException();
-            SharedPreferences.Editor change = prefs.edit().remove(PENDING);
+            phase = "journal-swap";
+            if (!prefs.edit().remove(LOCAL_ONLY).commit()) throw new IOException();
+            phase = "dialer-swap";
+            run(app, RestoreFiles.swap(id), 120000);
+            phase = "settings";
+            SharedPreferences.Editor change = prefs.edit().remove(PENDING).remove(FAILURE).remove(ROLLBACK);
             settings(prefs, change, values);
             if (!change.commit()) {
                 // A failed commit also updates the process-local preferences.
                 SharedPreferences.Editor revert = prefs.edit().putString(PENDING, id);
                 settings(prefs, revert, before);
-                revert.commit();
+                if (!revert.commit()) {
+                    android.util.Log.w("DialerPatchApp", "rollback-settings · commit failed");
+                }
                 throw new IOException();
             }
         } catch (Exception failure) {
+            record(prefs, FAILURE, phase, failure);
             if (prepared && prefs.contains(PENDING)) recover(app);
             throw failure;
         } finally {
@@ -112,27 +149,31 @@ final class LibraryBackup {
         SharedPreferences prefs = context.getSharedPreferences("settings", 0);
         String id = prefs.getString(PENDING, null);
         if (id == null) return true;
-        if (!id.matches("[0-9a-f-]{36}")) return false;
-        File root = context.getFilesDir();
-        File stage = new File(root, ".restore-" + id);
+        String phase = "rollback-journal";
         try {
-            if (!stage.isDirectory()) return false;
+            if (!id.matches("[0-9a-f-]{36}")) throw new IOException();
+            File root = context.getFilesDir();
+            File stage = new File(root, ".restore-" + id);
             for (String dir : DIRS) {
-                File old = new File(stage, "old-" + dir);
-                if (!old.isDirectory()) continue;
-                File current = new File(root, dir);
-                if (current.exists()) Files.move(current.toPath(), new File(stage, dir).toPath());
-                Files.move(old.toPath(), current.toPath());
+                phase = "rollback-" + dir;
+                RestoreLocal.rollback(root, stage, dir);
             }
-            if (RootExecutor.run(context, RestoreFiles.rollback(id), 120000).error != null) return false;
-            if (!prefs.edit().remove(PENDING).commit()) {
+            if (!id.equals(prefs.getString(LOCAL_ONLY, null))) {
+                phase = "rollback-dialer";
+                run(context, RestoreFiles.rollback(id), 120000);
+            }
+            phase = "rollback-settings";
+            if (!prefs.edit().remove(PENDING).remove(LOCAL_ONLY).remove(ROLLBACK).commit()) {
                 prefs.edit().putString(PENDING, id).apply();
-                return false;
+                throw new IOException();
             }
             RootExecutor.run(context, RestoreFiles.cleanup(id), 120000);
             remove(stage);
             return true;
-        } catch (Exception failure) { return false; }
+        } catch (Exception failure) {
+            record(prefs, ROLLBACK, phase, failure);
+            return false;
+        }
     }
 
     void discard() {

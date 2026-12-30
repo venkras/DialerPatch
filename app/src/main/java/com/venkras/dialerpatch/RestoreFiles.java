@@ -20,7 +20,7 @@ final class RestoreFiles {
     }
 
     private static String idle() {
-        return "test ! -e \"$D/cmd\"; if [ -f \"$D/state\" ]; then "
+        return "test ! -e \"$D/cmd\" || exit 78; if [ -f \"$D/state\" ]; then "
             + "if grep -Eq '^(active|ready)=1$' \"$D/state\"; then exit 78; fi; fi; ";
     }
 
@@ -42,18 +42,28 @@ final class RestoreFiles {
             + "test \"$(stat -c %u:%g:%a \"$f\")\" = \"$U:600\"; done";
     }
 
+    // Explicit destinations work with both toybox and BusyBox. Refuse collisions
+    // and check the result before advancing to the next phase.
+    private static String moveTo(String dir, int error) {
+        return "t=\"" + dir + "/${f##*/}\"; "
+            + "test ! -L \"$f\" && test -f \"$f\" && test ! -e \"$t\" && test ! -L \"$t\" "
+            + "&& mv \"$f\" \"$t\" && test -f \"$t\" && test ! -e \"$f\" || exit " + error + "; ";
+    }
+
     static String swap(String id) {
-        return base(id) + idle() + "test -d \"$N\"; test -d \"$O\"; "
-            + "for f in " + managed() + "; do test ! -L \"$f\"; [ -e \"$f\" ] || continue; "
-            + "test -f \"$f\"; mv \"$f\" \"$O/\"; done; "
-            + "touch \"$B/installing\"; for f in \"$N/\"*; do [ -f \"$f\" ] || continue; "
-            + "mv \"$f\" \"$D/\"; done";
+        return base(id) + idle() + "test -d \"$N\" && test -d \"$O\" || exit 80; "
+            + "for f in " + managed() + "; do test ! -L \"$f\" || exit 81; [ -e \"$f\" ] || continue; "
+            + moveTo("$O", 81) + "done; "
+            + "touch \"$B/installing\" || exit 82; for f in \"$N/\"*; do [ -f \"$f\" ] || continue; "
+            + moveTo("$D", 83) + "done; exit 0";
     }
 
     static String rollback(String id) {
-        return base(id) + "test -d \"$O\"; if [ -f \"$B/installing\" ]; then "
-            + "for f in " + managed() + "; do [ -f \"$f\" ] || continue; mv \"$f\" \"$N/\"; done; "
-            + "rm \"$B/installing\"; fi; for f in \"$O/\"*; do [ -f \"$f\" ] || continue; mv \"$f\" \"$D/\"; done";
+        return base(id) + "test -d \"$O\" || exit 84; if [ -f \"$B/installing\" ]; then "
+            + "test -d \"$N\" || exit 85; "
+            + "for f in " + managed() + "; do [ -f \"$f\" ] || continue; " + moveTo("$N", 85) + "done; "
+            + "rm \"$B/installing\" || exit 86; fi; "
+            + "for f in \"$O/\"*; do [ -f \"$f\" ] || continue; " + moveTo("$D", 87) + "done; exit 0";
     }
 
     static String cleanup(String id) {

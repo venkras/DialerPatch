@@ -59,9 +59,17 @@ Open the DialerPatch app. There is one block for each emoji with Choose, Play an
 - The app copies the file into the Dialer's private storage using root commands, so it asks for root access. After you reinstall the app with a different signature, grant root again and restart the app.
 - Reset removes your file and the original sound is used again.
 
+## Soundpad and backup
+
+The row play button previews a sound on this phone. During a call, tap the row to send the sound. Long-press a row to select sounds. Select one to open the waveform editor. Use **Save a copy** to keep both versions. The Audio Emoji interruption switch controls whether each new emoji stops the previous one. The local playback switch controls whether you also hear the soundpad track you send.
+
+End the call before restoring a ZIP. Restore replaces the library and settings. Save a separate backup of the destination device first. Keep free space for the archive, unpacked sounds and a second copy for Phone by Google. The archive has checksums to detect corruption. Only import backups you trust.
+
+If rollback is pending, keep the app installed, keep its data and the original ZIP, check storage and root access, then reopen DialerPatch. **Retry** resumes rollback. If it still fails, copy the report from **Diagnostics**. The restore stage and error code help identify the failing operation without sending file names. A working root check alone cannot confirm that file replacement succeeded.
+
 ## Call recording
 
-The module can unlock the Dialer's built-in call recording in countries where it is disabled. The Dialer's own voice announcement that recording has started is removed.
+The module can unlock the Dialer's built-in call recording in countries where it is disabled. Recording and announcement behavior can vary with the Phone build, firmware and language. Hook registration alone does not confirm the behavior of a live call.
 
 Recording laws differ between countries, and many require the consent of the other person. You are responsible for how you use this feature.
 
@@ -76,6 +84,8 @@ Recording laws differ between countries, and many require the consent of the oth
 If the Dialer updates and a hook stops working, the module searches for the classes again on the next launch.
 
 ## Troubleshooting
+
+Open **Settings → Diagnostics** to check root access, connection status, method cache and hook registration. The table above lists tested configurations. A static check of another build does not verify playback on a device.
 
 Check the log:
 

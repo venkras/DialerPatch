@@ -31,6 +31,8 @@ final class DiagnosticReport {
         StringBuilder text = new StringBuilder(c.getString(R.string.diag_system,
             version(c, c.getPackageName()), version(c, "com.google.android.dialer"),
             Build.VERSION.RELEASE, Build.VERSION.SDK_INT));
+        String restore = LibraryBackup.details(c);
+        if (!restore.isEmpty()) text.append("\n").append(restore);
         // Read only the timestamp, never copy a state dump, command or shell output to the UI.
         String script = "test \"$(id -u)\" = 0 || exit 1; echo root=1; "
             + "head -c 4096 " + FileOperations.quote(FileOperations.FILES + "/dialerpatch-report")

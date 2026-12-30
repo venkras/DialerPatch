@@ -3,8 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="?attr/colorSurface">
+    android:orientation="vertical">
 
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
@@ -185,6 +184,7 @@
 
                 <com.google.android.material.floatingactionbutton.FloatingActionButton
                     android:id="@+id/pad_add"
+                    android:contentDescription="@string/add_sounds"
                     style="@style/Widget.Material3.FloatingActionButton.Primary"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

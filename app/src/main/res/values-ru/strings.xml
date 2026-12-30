@@ -200,4 +200,10 @@
     <string name="clip_sync_failed">Не удалось сохранить копию для звонилки. Проверьте root и свободное место.</string>
     <string name="clip_saved">Звук сохранён</string>
     <string name="clip_converted">Для этого формата доступно сохранение в новый WAV. Оригинал останется без изменений.</string>
+    <string name="restore_pending_code">Откат не завершён · %1$s</string>
+    <string name="restore_last_error">Последняя ошибка восстановления · %1$s</string>
+    <string name="restore_retry">Повторить</string>
+    <string name="restore_rolling_back">Возвращаем прежнюю библиотеку…</string>
+    <string name="clip_hint_pair">%1$s\n%2$s</string>
+    <string name="clip_milliseconds">%1$d</string>
 </resources>

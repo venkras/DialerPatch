@@ -190,12 +190,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        FILE_WRITES.execute(() -> {
-            if (LibraryBackup.recover(this)) syncInterruptMode();
-            else runOnUiThread(() -> {
-                if (uiLive()) showError(getString(R.string.restore_recovery));
-            });
-        });
         Appearance.applyNightMode(prefs);
         super.onCreate(savedInstanceState);
         Appearance.applyBeforeContent(this, prefs);
@@ -278,10 +272,40 @@ public class MainActivity extends AppCompatActivity {
             }
             return insets;
         });
+        if (prefs.contains(LibraryBackup.PENDING)) recoverLibrary();
+        else FILE_WRITES.execute(this::syncInterruptMode);
+    }
+
+    private boolean recovering;
+    private androidx.appcompat.app.AlertDialog recoveryDialog;
+
+    private void recoverLibrary() {
+        recovering = true;
+        recoveryDialog = new MaterialAlertDialogBuilder(this)
+            .setMessage(R.string.restore_rolling_back).setCancelable(false).show();
+        FILE_WRITES.execute(() -> {
+            boolean ok = LibraryBackup.recover(getApplicationContext());
+            runOnUiThread(() -> {
+                if (!uiLive()) return;
+                recoveryDialog.dismiss();
+                if (ok) {
+                    recreate();
+                    return;
+                }
+                recoveryDialog = new MaterialAlertDialogBuilder(this).setCancelable(false)
+                    .setMessage(getString(R.string.restore_recovery) + "\n\n" + LibraryBackup.details(this))
+                    .setPositiveButton(R.string.restore_retry, (d, w) -> recoverLibrary())
+                    .setNegativeButton(android.R.string.cancel, (d, w) -> finish())
+                    .setNeutralButton(R.string.diagnostics, (d, w) -> {
+                        startActivity(new Intent(this, ToolsActivity.class).putExtra(ToolsActivity.DIAGNOSTICS, true));
+                        finish();
+                    }).show();
+            });
+        });
     }
 
     private void addAction(int id, int icon, String label) {
-        android.graphics.drawable.Drawable drawable = getDrawable(icon).mutate();
+        android.graphics.drawable.Drawable drawable = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, icon).mutate();
         drawable.setTint(com.google.android.material.color.MaterialColors.getColor(toolbar,
             com.google.android.material.R.attr.colorOnSurface));
         toolbar.getMenu().add(0, id, 0, label).setIcon(drawable)
@@ -304,6 +328,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (recovering) return;
         resumed = true;
         String signature = Appearance.signature(prefs);
         if (appearanceSignature != null && !appearanceSignature.equals(signature)) {
@@ -338,6 +363,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (recoveryDialog != null) recoveryDialog.dismiss();
         stopPlayer();
         closePreviewQuiet();
         padHandler.removeCallbacks(padTick);
@@ -985,7 +1011,10 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.pad_close).setContentDescription(getString(
             pos == 0 ? R.string.close_preview : R.string.hide_player));
         if (pos == 0) resetRemote();
-        if (pos == 1 && resumed) pollRemoteState();
+        if (resumed) {
+            padHandler.removeCallbacks(padTick);
+            if (pos == 1) padHandler.post(padTick);
+        }
         updateToolbar();
         closePreviewQuiet();
         stopPlayer();
@@ -1014,7 +1043,7 @@ public class MainActivity extends AppCompatActivity {
 
     private File padDir() {
         File d = new File(getFilesDir(), "pad");
-        d.mkdirs();
+        if (!prefs.contains(LibraryBackup.PENDING)) d.mkdirs();
         return d;
     }
 
@@ -1564,7 +1593,7 @@ public class MainActivity extends AppCompatActivity {
             : com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);
         toolbar.setTitle(selecting ? getString(R.string.selection_count, selected.size())
             : getString(R.string.app_name));
-        toolbar.setNavigationIcon(selecting ? getDrawable(R.drawable.ic_close) : null);
+        toolbar.setNavigationIcon(selecting ? androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_close) : null);
         toolbar.setNavigationIconTint(com.google.android.material.color.MaterialColors.getColor(
             toolbar, com.google.android.material.R.attr.colorOnSurface));
         toolbar.setNavigationContentDescription(selecting ? getString(R.string.selection_close) : null);
@@ -1886,7 +1915,9 @@ public class MainActivity extends AppCompatActivity {
                 pollRemoteState();
             }
             renderPadPlayer();
-            long delay = emojiVisible() ? (emojiPrepared ? 200 : 1000)
+            // The prepared callback and tab switch restart updates when needed.
+            if (emojiVisible() && !emojiPrepared) return;
+            long delay = emojiVisible() ? 200
                 : (isPadPlaying() || (remote.known && remote.active)) ? 250 : 1000;
             padHandler.postDelayed(this, delay);
         }
