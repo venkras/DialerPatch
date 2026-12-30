@@ -206,5 +206,6 @@
     <string name="restore_rolling_back">Restoring the previous library…</string>
     <string name="clip_hint_pair">%1$s\n%2$s</string>
     <string name="clip_milliseconds">%1$d</string>
-    <string name="restore_settings_unconfirmed">Restore · Android has not confirmed the settings write. A local copy is saved for the next launch.</string>
+    <string name="settings_local_active">Settings · Saved in local storage</string>
+    <string name="settings_local_failed">Settings · Local save failed. Check free space and save a ZIP backup.</string>
 </resources>

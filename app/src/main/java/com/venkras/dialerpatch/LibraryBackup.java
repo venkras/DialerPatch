@@ -26,6 +26,7 @@ final class LibraryBackup {
 
     LibraryBackup(Context context) {
         app = context.getApplicationContext();
+        LocalSettings.init(app);
         root = app.getFilesDir();
         stage = new File(root, ".restore-" + id);
         prefs = app.getSharedPreferences("settings", 0);
@@ -66,7 +67,7 @@ final class LibraryBackup {
         return names.length;
     }
 
-    private static void settings(SharedPreferences prefs, SharedPreferences.Editor change, Map<String, ?> map) {
+    static void settings(SharedPreferences prefs, SharedPreferences.Editor change, Map<String, ?> map) {
         for (String key : prefs.getAll().keySet()) if (LibraryArchive.managed(key)) change.remove(key);
         for (Map.Entry<String, ?> e : map.entrySet()) {
             if (!LibraryArchive.managed(e.getKey())) continue;
@@ -81,7 +82,8 @@ final class LibraryBackup {
         String rollback = prefs.getString(ROLLBACK, "");
         if (!rollback.isEmpty()) error += (error.isEmpty() ? "" : " / ") + rollback;
         if (error.isEmpty() && !pending(context)) {
-            return unconfirmed == null ? "" : context.getString(R.string.restore_settings_unconfirmed);
+            if (LocalSettings.failed()) return context.getString(R.string.settings_local_failed);
+            return LocalSettings.active() ? context.getString(R.string.settings_local_active) : "";
         }
         return context.getString(pending(context) ? R.string.restore_pending_code
             : R.string.restore_last_error, error);
@@ -104,8 +106,7 @@ final class LibraryBackup {
         android.util.Log.w("DialerPatchApp", summary);
     }
 
-    private static final String APPLIED = "restore_applied_id";
-    private static volatile String unconfirmed;
+    static final String APPLIED = "restore_applied_id";
     private static volatile String checked;
 
     static boolean pending(Context c) {
@@ -121,21 +122,19 @@ final class LibraryBackup {
             SharedPreferences.Editor change = prefs.edit().putString(APPLIED, id)
                     .remove(FAILURE).remove(ROLLBACK);
             settings(prefs, change, journal.settings());
-            // A false result can still update the in-memory map. Keep the durable
-            // snapshot until a cold process sees the marker or commit succeeds.
-            unconfirmed = id;
-            if (change.commit()) unconfirmed = null;
-            else {
-                if (!id.equals(prefs.getString(APPLIED, null))) throw new IOException();
-                android.util.Log.w("DialerPatchApp", "restore-settings · awaiting disk confirmation");
+            boolean committed = change.commit();
+            if (!id.equals(prefs.getString(APPLIED, null))) throw new IOException();
+            if (!committed || LocalSettings.active() || LocalSettings.failed()) {
+                LocalSettings.persistRestore(prefs);
             }
+        } else if (LocalSettings.failed()) {
+            LocalSettings.persistRestore(prefs);
         }
         checked = id;
-        if (!journal.pending()) clearConfirmed(journal, id);
+        if (!journal.pending()) clearConfirmed(journal);
     }
 
-    private static void clearConfirmed(RestoreJournal journal, String id) {
-        if (id.equals(unconfirmed)) return;
+    private static void clearConfirmed(RestoreJournal journal) {
         try { journal.clearSnapshot(); }
         catch (IOException cleanup) {
             // The applied ID prevents a leftover snapshot from replacing later edits.
@@ -163,7 +162,7 @@ final class LibraryBackup {
             journal.publish(id, values);
             replay(prefs, journal);
             journal.finish(id);
-            clearConfirmed(journal, id);
+            clearConfirmed(journal);
         } catch (Exception failure) {
             record(prefs, FAILURE, phase, failure);
             if (journal.pending() && recover(app) && id.equals(prefs.getString(APPLIED, null))) return;
@@ -177,6 +176,7 @@ final class LibraryBackup {
     }
 
     static boolean recover(Context context) {
+        LocalSettings.init(context);
         SharedPreferences prefs = context.getSharedPreferences("settings", 0);
         File root = context.getFilesDir();
         RestoreJournal journal = new RestoreJournal(root);

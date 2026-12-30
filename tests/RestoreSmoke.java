@@ -27,7 +27,20 @@ final class RestoreSmoke {
         restarted.finish(ID);
         assert !journal.pending();
         assert journal.settings().equals(prefs);
+        // An unconfirmed restore must not pin subsequent edits to the ZIP.
+        journal.saveLocal(ID, prefs);
         journal.clearSnapshot();
+        Map<String, Object> edited = Map.of("theme", "amoled", "lang", "en",
+                "pad_label_звук.wav", "Новое имя", "pad_local", false);
+        restarted.saveLocal(ID, edited);
+        RestoreJournal cold = new RestoreJournal(live.toFile());
+        assert cold.localId().equals(ID) && cold.localSettings().equals(edited);
+        assert !cold.hasSnapshot();
+        try {
+            cold.saveLocal(ID, Map.of("theme", "unknown"));
+            throw new AssertionError("Invalid local preferences accepted");
+        } catch (IOException expected) { }
+        assert cold.localSettings().equals(edited);
         journal.finishLegacy(ID);
         assert restarted.legacyDone(ID);
         assert !restarted.legacyDone(UUID.randomUUID().toString());

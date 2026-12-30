@@ -67,7 +67,7 @@ End the call before restoring a ZIP. Restore replaces the library and settings. 
 
 If rollback is pending, keep the app installed, keep its data and the original ZIP, check storage and root access, then reopen DialerPatch. **Retry** resumes rollback. If it still fails, copy the report from **Diagnostics**. The restore stage and error code help identify the failing operation without sending file names. A working root check alone cannot confirm that file replacement succeeded.
 
-If Diagnostics says Android has not confirmed the settings write, keep the app data. DialerPatch retains a local settings snapshot. After a full restart it checks whether the restore ID was saved. If the ID is present, your later settings are kept. Otherwise it retries the settings write. This retry leaves the audio files alone.
+If Android cannot confirm a settings write during restore, DialerPatch saves the settings in a private local file. It updates that file as you edit your preferences and loads it before choosing the language and theme. Diagnostics shows when local storage is active. If saving fails, check free space and export a ZIP before closing the app.
 
 ## Call recording
 

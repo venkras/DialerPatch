@@ -66,6 +66,7 @@ final class Appearance {
     private Appearance() {}
 
     static android.content.Context localized(android.content.Context base) {
+        LocalSettings.init(base);
         String lang = base.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
             .getString("lang", "en");
         Configuration config = new Configuration();

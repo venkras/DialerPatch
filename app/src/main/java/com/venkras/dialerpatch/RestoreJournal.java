@@ -69,26 +69,43 @@ final class RestoreJournal {
         Files.delete(active.toPath());
     }
 
-    // Durable commit point. If Android cannot confirm the preference write,
-    // replay just the settings on next startup, never the sound file swaps.
+    // The restore snapshot is temporary. The fallback file tracks subsequent edits.
     private File snapshot() { return new File(root, ".restore-settings"); }
+
+    private File local() { return new File(root, ".settings-local"); }
+
+    boolean hasLocalSettings() { return local().exists(); }
+    String localId() throws IOException { return readId(local()); }
+    java.util.Map<String, Object> localSettings() throws IOException { return readSettings(local()); }
+
+    void saveLocal(String id, java.util.Map<String, ?> values) throws IOException {
+        if (!valid(id)) throw new IOException();
+        writeSettings(local(), id, values);
+    }
 
     void publish(String id, java.util.Map<String, ?> values) throws IOException {
         Entry entry = read();
         if (entry.local || !entry.id.equals(id)) throw new IOException();
+        writeSettings(snapshot(), id, values);
+    }
+
+    private void writeSettings(File target, String id, java.util.Map<String, ?> values) throws IOException {
         byte[] settings = LibraryArchive.encodeSettings(values);
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         data.write(id.getBytes(StandardCharsets.US_ASCII));
         data.write(settings);
-        write(snapshot(), data.toByteArray());
+        write(target, data.toByteArray());
     }
 
     boolean hasSnapshot() { return snapshot().exists(); }
 
     String publishedId() throws IOException {
-        if (!hasSnapshot()) return null;
+        return hasSnapshot() ? readId(snapshot()) : null;
+    }
+
+    private String readId(File source) throws IOException {
         byte[] bytes = new byte[36];
-        try (DataInputStream in = new DataInputStream(new FileInputStream(snapshot()))) {
+        try (DataInputStream in = new DataInputStream(new FileInputStream(source))) {
             in.readFully(bytes);
         }
         String id = new String(bytes, StandardCharsets.US_ASCII);
@@ -97,8 +114,12 @@ final class RestoreJournal {
     }
 
     java.util.Map<String, Object> settings() throws IOException {
-        if (snapshot().length() > (4 << 20) + 36) throw new IOException();
-        byte[] raw = Files.readAllBytes(snapshot().toPath());
+        return readSettings(snapshot());
+    }
+
+    private java.util.Map<String, Object> readSettings(File source) throws IOException {
+        if (source.length() > (4 << 20) + 36) throw new IOException();
+        byte[] raw = Files.readAllBytes(source.toPath());
         if (raw.length <= 36) throw new IOException();
         return LibraryArchive.decodeSettings(java.util.Arrays.copyOfRange(raw, 36, raw.length));
     }
