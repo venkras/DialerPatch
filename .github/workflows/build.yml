@@ -3,8 +3,20 @@ on:
   push:
   workflow_dispatch:
     inputs:
-      publish_300:
-        description: 'Publish signed V3.0.0 after device testing'
+      publish:
+        description: 'Опубликовать подписанный APK в GitHub Releases (только main)'
+        type: boolean
+        default: false
+      version:
+        description: 'Ожидаемая версия без V (необязательно, по умолчанию из APK)'
+        type: string
+        required: false
+      notes:
+        description: 'Описание в Markdown. Пусто — RELEASE-<версия>.md или автогенерация GitHub'
+        type: string
+        required: false
+      prerelease:
+        description: 'Предварительный релиз (для обычной версии добавится -rc.<номер запуска>)'
         type: boolean
         default: false
 permissions:
@@ -25,9 +37,11 @@ jobs:
           gradle-version: '8.4'
       - name: Test WAV, backups, command queue and versions
         run: bash tests/smoke.sh
-      - name: Require release signing for publication
-        if: inputs.publish_300 && env.HAS_KEYSTORE != 'true'
-        run: exit 1
+      - name: Check publication requirements
+        if: inputs.publish
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Publish from main only"; exit 1; }
+          [[ "$HAS_KEYSTORE" == true ]] || { echo "::error::Missing release signing secrets"; exit 1; }
       - name: Decode keystore
         if: env.HAS_KEYSTORE == 'true'
         env:
@@ -65,19 +79,21 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_300
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
     runs-on: ubuntu-latest
+    concurrency: dialerpatch-publish
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: DialerPatch-release
           path: dist
-      - name: Check package, version and V2.3.0 signing certificate
+      - name: Verify release signature and read APK metadata
         shell: bash
         run: |
           set -euo pipefail
@@ -86,11 +102,54 @@ jobs:
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
           grep -Fx 'Signer #1 certificate SHA-256 digest: 3011a3e0b7dee2bb24d305a2a5751523354c573e6f0c3c70e0b51225a4bff9bd' cert.txt
           "$tools/aapt" dump badging "$apk" > package.txt
-          grep -F "package: name='com.venkras.dialerpatch' versionCode='12' versionName='3.0.0'" package.txt
-          mv "$apk" dist/DialerPatch-v3.0.0.apk
-      - name: Publish V3.0.0
+      - name: Prepare release
+        id: release
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          package=$(head -n 1 package.txt)
+          pattern="^package: name='com[.]venkras[.]dialerpatch' versionCode='([1-9][0-9]*)' versionName='([^']+)'"
+          [[ "$package" =~ $pattern ]] || fail "Unexpected APK package or invalid versionCode"
+          code=${BASH_REMATCH[1]}
+          version=${BASH_REMATCH[2]}
+          [[ "$version" =~ ^[0-9]+([.][0-9]+)*(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?$ ]] || fail "Invalid versionName"
+          [[ -z "$EXPECTED_VERSION" || "$EXPECTED_VERSION" == "$version" ]] || fail "Expected version does not match APK $version ($code)"
+          release="$version"
+          if [[ "$PRERELEASE" == true ]]; then
+            if [[ "$version" != *-* ]]; then release="$version-rc.$GITHUB_RUN_NUMBER"; fi
+          elif [[ "$version" == *-* ]]; then
+            fail "Select prerelease for a version with a suffix"
+          fi
+          if git show-ref --verify --quiet "refs/tags/V$release"; then
+            fail "Tag V$release already exists"
+          fi
+          notes="RELEASE-$version.md"
+          if [[ "$RELEASE_NOTES" =~ [^[:space:]] ]]; then
+            printf '%s\n' "$RELEASE_NOTES" > dist/notes.md
+          elif [[ -s "$notes" ]]; then
+            cp "$notes" dist/notes.md
+          fi
+          mv dist/app-release.apk "dist/DialerPatch-v$release.apk"
+          echo "version=$release" >> "$GITHUB_OUTPUT"
+          echo "APK $version ($code) → V$release" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish signed APK
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          gh release create V3.0.0 dist/DialerPatch-v3.0.0.apk \
-            --target "$GITHUB_SHA" --title "DialerPatch 3.0.0" --notes-file RELEASE-3.0.0.md
+          set -euo pipefail
+          args=(--target "$GITHUB_SHA" --title "DialerPatch $VERSION")
+          if [[ "$PRERELEASE" == true ]]; then args+=(--prerelease --latest=false); fi
+          if [[ -s dist/notes.md ]]; then
+            args+=(--notes-file dist/notes.md)
+          else
+            args+=(--generate-notes)
+          fi
+          gh release create "V$VERSION" "dist/DialerPatch-v$VERSION.apk" "${args[@]}"
